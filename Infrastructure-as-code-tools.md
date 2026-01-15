@@ -88,6 +88,9 @@ Ansible configuration: playbooks and roles for VPN, firewalls, Bastion, Elastics
 # References & Links
 
 Terraform Proxmox Provider: https://registry.terraform.io/providers/Telmate/proxmox/latest/docs
+
 Terraform NetBox Provider: https://registry.terraform.io/providers/netbox-community/netbox/latest/docs
+
 Ansible Documentation: https://docs.ansible.com/
+
 GitOps / CI/CD Best Practices: https://www.gitops.tech/
