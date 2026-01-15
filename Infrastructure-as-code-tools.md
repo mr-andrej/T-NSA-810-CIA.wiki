@@ -38,15 +38,11 @@ Ansible is used to configure and manage software, security, and services on prov
 
 ### Why are we using Ansible?
 
-Agentless and easy to integrate
-
-Strong support for service configuration and secrets
-
-Idempotent operations for configuration consistency
-
-Excellent for orchestration of multi-step setups
-
-Well-suited for emergency procedures and kill-switch operations
+1. Agentless and easy to integrate
+1. Strong support for service configuration and secrets
+1. Idempotent operations for configuration consistency
+1. Excellent for orchestration of multi-step setups
+1. Well-suited for emergency procedures and kill-switch operations
 
 IaC Technology Choice
 
