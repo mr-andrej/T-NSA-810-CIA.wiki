@@ -1,5 +1,3 @@
-# Bastion Host
-
 ## Context
 
 The project defines a hybrid infrastructure composed of:
