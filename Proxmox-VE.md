@@ -98,6 +98,12 @@ From a security perspective:
 
 Security responsibilities remain clearly separated between the hypervisor, network components, and hosted systems.
 
+## Installation
+- [Installation documentation](https://www.proxmox.com/en/products/proxmox-virtual-environment/get-started)
+
+## Configuration
+- [Configuration documentation](https://pve.proxmox.com/pve-docs/pve-admin-guide.html)
+
 ## Summary
 
 Proxmox VE provides a stable and efficient virtualization foundation for the hybrid infrastructure.
