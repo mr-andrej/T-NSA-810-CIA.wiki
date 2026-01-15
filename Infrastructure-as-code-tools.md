@@ -39,15 +39,21 @@ Ansible is used to configure and manage software, security, and services on prov
 ### Why are we using Ansible?
 
 Agentless and easy to integrate
+
 Strong support for service configuration and secrets
+
 Idempotent operations for configuration consistency
+
 Excellent for orchestration of multi-step setups
+
 Well-suited for emergency procedures and kill-switch operations
+
 IaC Technology Choice
 
 ## Selected Solution
 
 Terraform for infrastructure provisioning
+
 Ansible for configuration management
 
 ## Alternatives Considered
@@ -55,18 +61,23 @@ Ansible for configuration management
 **Pulumi**
 
 IaC in general-purpose languages (Python, TypeScript)
+
 Powerful but less mature for Proxmox
+
 Higher complexity for a small-scale project
 
 **SaltStack / Chef / Puppet**
 
 Configuration management only
+
 Overkill for 3 VMs per site
+
 Complex agent architecture, less suitable for ephemeral VMs
 
 **Cloud-init only**
 
 Useful for initial bootstrapping
+
 Not sufficient for full service configuration or multi-site orchestration
 
 # Final Decision
