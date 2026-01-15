@@ -82,15 +82,15 @@ A hybrid approach using Terraform + Ansible is adopted to clearly separate provi
 
 # Installation
 
-Terraform: provisioning of Proxmox VMs and networks, NetBox objects
+Terraform: provisioning of Proxmox VMs and networks, NetBox objects. https://developer.hashicorp.com/terraform/install
 
-Ansible: configuration of OS, firewalls, VPN, bastion host, and observability services
+Ansible: configuration of OS, firewalls, VPN, bastion host, and observability services. https://docs.ansible.com/#get_started
 
 # Configuration
 
 Terraform configuration: modules for Proxmox VMs, network, and NetBox
 
-Ansible configuration: playbooks and roles for VPN, firewalls, Bastion, Elasticsearch, and DNS
+Ansible configuration: playbooks and roles for VPN, firewalls, Bastion, Elasticsearch, and DNS 
 
 # References & Links
 
