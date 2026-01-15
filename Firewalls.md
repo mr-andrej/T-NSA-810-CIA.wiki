@@ -29,19 +29,20 @@ nftables is utilized on individual virtual machines to enforce host-level securi
 - **pfSense** for perimeter firewall  
 - **nftables** for host firewall (VMs)  
 
-#### Why pfSense
+#### Why are we using pfSense?
 
-- Recommended by the subject
+- It's a powerful open-source firewall and routing platform based on FreeBSD. Developed and actively maintained by Netgate.
 - Dedicated firewall OS
-- Centralized management
+- Allows for centralised management
 - VPN / NAT / VLAN support
 
 
-#### Why nftables
+#### Why are we using nftables?
 
+- Provides a simpler, more efficient alternative to iptables
 - Linux standard
-- Lightweight
-- Host-level security
+- Lightweight with unified IPv4/IPv6 handling
+- Host-level security with rule tracing and multi-action rules
 - Wide adoption
 
 
@@ -52,23 +53,20 @@ nftables is utilized on individual virtual machines to enforce host-level securi
 - Deprecated
 - Replaced by nftables
 
-
 #### nftables as perimeter firewall
 
 - Possible but complex
 - Lower readability
 - Higher operational cost
 
-
 #### UFW
 
 - Simpler but less flexible
 - Not suitable for complex rulesets
 
-
 ### Final Decision
 
-Combination of **pfSense** and **nftables** to separate responsibilities.
+A combination of **pfSense** and **nftables** will be used to separate responsibilities.
 
 # Installation
 
