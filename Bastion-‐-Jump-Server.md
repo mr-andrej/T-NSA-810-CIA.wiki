@@ -44,7 +44,7 @@ Administrators can access the bastion using the following methods:
 
 Once connected to the VPN, the bastion is accessed as an internal resource.
 
-Details about VPN configuration and authentication are documented separately and are not covered in this page.
+Details about VPN configuration and authentication are documented separately and are not covered in this page as it does not concern the Bastion VM directly.
 
 ## Bastion Environment Philosophy
 
