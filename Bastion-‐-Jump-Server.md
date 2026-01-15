@@ -10,7 +10,7 @@ In this context, a bastion host is introduced to securely manage administrative 
 
 ## Bastion Location: Remote / Cloud Environment
 
-The bastion host is deployed in a **dedicated VM** on the remote / cloud site.
+The bastion host is deployed in a **dedicated VM** on the remote / cloud site and is deployed on a minimal Linux-based operating system.
 
 This choice is driven by two main reasons:
 
