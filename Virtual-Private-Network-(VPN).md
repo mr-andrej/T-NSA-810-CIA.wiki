@@ -97,6 +97,14 @@ Once the VPN connection is established, the bastion is accessed as an internal r
 
 This separation avoids redundant security layers and keeps responsibilities clearly defined.
 
+## Installation
+- [Installation documentation](https://openvpn.net/as-docs/installation.html)
+
+## Configuration
+- [Configuration documentation](https://openvpn.net/community-docs/how-to.html)
+- [Site-to-Site configuration documentation](https://openvpn.net/as-docs/tutorials/tutorial--site-to-site-network.html)
+- [Authentication documentation - See the local section](https://openvpn.net/as-docs/authenticating.html#authenticating-users-for-access-server---openvpn)
+
 ## Summary
 
 OpenVPN is used to implement both site-to-site and remote access VPNs.
