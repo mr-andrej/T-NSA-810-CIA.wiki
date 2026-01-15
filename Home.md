@@ -62,7 +62,7 @@ At a minimum, the diagram must illustrate:
 1. DNS forwarding (forwarders, zones, resolution).
 
 ## Deliverables
-The project follows a phased approach with specific follow-ups: 
+The project follows a phased approach (using [milestones](https://github.com/mr-andrej/T-NSA-810-CIA/milestones?sort=due_date&direction=asc)) with specific follow-ups: 
 
 ### Follow-up 1: Scoping
 
