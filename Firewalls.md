@@ -1,19 +1,35 @@
-# Firewalls
-
-## Context
+# Context
 
 Hybrid infrastructure with on-premise data center and cloud environment.
 
+# Firewall Architecture Overview
 
-## Firewall Technology Choice
+This project uses a dual firewall strategy:
 
-### Selected Solution
+- **pfSense** as perimeter firewall
+- **nftables** for host-level hardening (VMs)
+
+This combination allows for a clear separation of responsibilities, with pfSense handling network-wide traffic management and nftables providing granular control at the host level.
+
+
+### Perimeter Firewall: pfSense
+
+pfSense is deployed at the network edge to manage incoming and outgoing traffic. It provides robust features such as VPN support, NAT, and VLAN management, making it suitable for complex network environments.
+
+
+### Host Firewall (VMs): nftables
+
+nftables is utilized on individual virtual machines to enforce host-level security policies. It offers a lightweight and flexible solution for managing firewall rules directly on the hosts, complementing the perimeter defenses provided by pfSense.
+
+
+# Firewall Technology Choice
+
+#### Selected Solution
 
 - **pfSense** for perimeter firewall  
 - **nftables** for host firewall (VMs)  
 
-
-### Why pfSense
+#### Why pfSense
 
 - Recommended by the subject
 - Dedicated firewall OS
@@ -21,7 +37,7 @@ Hybrid infrastructure with on-premise data center and cloud environment.
 - VPN / NAT / VLAN support
 
 
-### Why nftables
+#### Why nftables
 
 - Linux standard
 - Lightweight
@@ -52,40 +68,21 @@ Hybrid infrastructure with on-premise data center and cloud environment.
 
 ### Final Decision
 
-Combination of pfSense and nftables to separate responsibilities.
+Combination of **pfSense** and **nftables** to separate responsibilities.
 
-## Firewall Architecture Overview
+# Installation
 
-This project uses a dual firewall strategy:
+- Sites: [pfSense installation documentation](https://docs.netgate.com/pfsense/en/latest/install/install-pfsense.html)
+- VMs: [nftables installation documentation](https://docs.vultr.com/how-to-install-and-use-nftables-in-linux)
 
-- **pfSense** as perimeter firewall
-- **nftables** for host-level hardening (VMs)
+# Configuration
 
-This combination allows for a clear separation of responsibilities, with pfSense handling network-wide traffic management and nftables providing granular control at the host level.
+- [pfSense configuration documentation](https://docs.netgate.com/pfsense/en/latest/config/index.html)
+- [nftables configuration documentation](https://docs.vultr.com/how-to-install-and-use-nftables-in-linux#configure-basic-nftables-firewall-rules)
 
-
-### Perimeter Firewall: pfSense
-
-pfSense is deployed at the network edge to manage incoming and outgoing traffic. It provides robust features such as VPN support, NAT, and VLAN management, making it suitable for complex network environments.
-
-
-### Host Firewall: nftables
-
-nftables is utilized on individual virtual machines to enforce host-level security policies. It offers a lightweight and flexible solution for managing firewall rules directly on the hosts, complementing the perimeter defenses provided by pfSense.
-
-## Installation
-
-- pfSense installation documentation
-- nftables installation documentation
-
-## Configuration
-
-- pfSense configuration documentation
-- nftables configuration documentation
-
----
-
-## References
+# References & Links
 
 - https://docs.netgate.com/pfsense/en/latest/
 - https://wiki.nftables.org/wiki-nftables/index.php/Main_Page
+- https://git.netfilter.org/nftables/ : tracking of the published version
+- https://wiki.archlinux.org/title/Category:Firewalls
