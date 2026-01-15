@@ -1,123 +1,92 @@
-Context
+# Context
 
 Hybrid infrastructure with two Proxmox sites (on-premise and remote), hosting a core set of services including VPN, firewall, IPAM, and observability tools. The infrastructure needs to be scalable for future site additions and fully reproducible using automation.
 
-Infrastructure as Code (IaC) Overview
+# Infrastructure as Code (IaC) Overview
 
 This project uses a hybrid IaC strategy:
-
 Terraform for provisioning infrastructure resources (VMs, networks, IPAM objects).
-
 Ansible for configuration management and service setup (VPN, firewalls, bastion, observability stack).
-
 This combination allows a clear separation of responsibilities, with Terraform handling declarative infrastructure creation and Ansible enforcing configuration and security policies.
 
-Provisioning: Terraform
+## Provisioning: Terraform
 
-Terraform is used to define and provision the infrastructure resources required for the project. This includes:
+Terraform is used to define and provision the infrastructure resources required for the project.
+This includes:
+* Virtual machines on Proxmox
+* Networks and subnets
+* IPAM objects in NetBox
+* Basic templates and bridges
 
-Virtual machines on Proxmox
-
-Networks and subnets
-
-IPAM objects in NetBox
-
-Basic templates and bridges
-
-Why are we using Terraform?
+### Why are we using Terraform?
 
 Declarative, versionable infrastructure
-
 Idempotent and reproducible provisioning
-
 Provider ecosystem (Proxmox, NetBox)
-
 Supports multi-site, scalable architecture
-
 Enables GitOps workflows and CI/CD integration
 
-Configuration: Ansible
+## Configuration: Ansible
 
 Ansible is used to configure and manage software, security, and services on provisioned resources, including:
+* pfSense firewalls and rules
+* OpenVPN site-to-site connections
+* Bastion host setup
+* Elasticsearch observability stack
+* DNS forwarding
+* VM hardening (optional host-level firewall)
 
-pfSense firewalls and rules
-
-OpenVPN site-to-site connections
-
-Bastion host setup
-
-Elasticsearch observability stack
-
-DNS forwarding
-
-VM hardening (optional host-level firewall)
-
-Why are we using Ansible?
+### Why are we using Ansible?
 
 Agentless and easy to integrate
-
 Strong support for service configuration and secrets
-
 Idempotent operations for configuration consistency
-
 Excellent for orchestration of multi-step setups
-
 Well-suited for emergency procedures and kill-switch operations
-
 IaC Technology Choice
 
-Selected Solution
+## Selected Solution
 
 Terraform for infrastructure provisioning
-
 Ansible for configuration management
 
-Alternatives Considered
+## Alternatives Considered
 
-Pulumi
+**Pulumi**
 
 IaC in general-purpose languages (Python, TypeScript)
-
 Powerful but less mature for Proxmox
-
 Higher complexity for a small-scale project
 
-SaltStack / Chef / Puppet
+**SaltStack / Chef / Puppet**
 
 Configuration management only
-
 Overkill for 3 VMs per site
-
 Complex agent architecture, less suitable for ephemeral VMs
 
-Cloud-init only
-
+**Cloud-init only**
 Useful for initial bootstrapping
-
 Not sufficient for full service configuration or multi-site orchestration
 
-Final Decision
+# Final Decision
 
 A hybrid approach using Terraform + Ansible is adopted to clearly separate provisioning and configuration responsibilities, ensuring scalability, reproducibility, and maintainability.
 
-Installation
+# Installation
 
 Terraform: provisioning of Proxmox VMs and networks, NetBox objects
 
 Ansible: configuration of OS, firewalls, VPN, bastion host, and observability services
 
-Configuration
+# Configuration
 
 Terraform configuration: modules for Proxmox VMs, network, and NetBox
 
 Ansible configuration: playbooks and roles for VPN, firewalls, Bastion, Elasticsearch, and DNS
 
-References & Links
+# References & Links
 
 Terraform Proxmox Provider: https://registry.terraform.io/providers/Telmate/proxmox/latest/docs
-
 Terraform NetBox Provider: https://registry.terraform.io/providers/netbox-community/netbox/latest/docs
-
 Ansible Documentation: https://docs.ansible.com/
-
 GitOps / CI/CD Best Practices: https://www.gitops.tech/
