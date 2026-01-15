@@ -44,7 +44,7 @@ Ansible is used to configure and manage software, security, and services on prov
 1. Excellent for orchestration of multi-step setups
 1. Well-suited for emergency procedures and kill-switch operations
 
-IaC Technology Choice
+# IaC Technology Choice
 
 ## Selected Solution
 
