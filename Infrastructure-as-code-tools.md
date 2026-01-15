@@ -20,11 +20,11 @@ This includes:
 
 ### Why are we using Terraform?
 
-1. * Declarative, versionable infrastructure
-1. * Idempotent and reproducible provisioning
-1. * Provider ecosystem (Proxmox, NetBox)
-1. * Supports multi-site, scalable architecture
-1. * Enables GitOps workflows and CI/CD integration
+1. Declarative, versionable infrastructure
+1. Idempotent and reproducible provisioning
+1. Provider ecosystem (Proxmox, NetBox)
+1. Supports multi-site, scalable architecture
+1. Enables GitOps workflows and CI/CD integration
 
 ## Configuration: Ansible
 
