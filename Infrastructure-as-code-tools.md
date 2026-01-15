@@ -65,6 +65,7 @@ Overkill for 3 VMs per site
 Complex agent architecture, less suitable for ephemeral VMs
 
 **Cloud-init only**
+
 Useful for initial bootstrapping
 Not sufficient for full service configuration or multi-site orchestration
 
