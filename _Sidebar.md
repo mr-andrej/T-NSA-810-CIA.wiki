@@ -15,3 +15,6 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 
 ## Data & Monitoring
 - [[ElasticSearch]]
+
+## GitOps
+- [[Repository Strategy]]
