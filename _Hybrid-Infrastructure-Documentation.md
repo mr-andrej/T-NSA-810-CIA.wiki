@@ -1,0 +1,1 @@
+This Wiki provides detailed documentation for the key components of our hybrid infrastructure project, including on-premise data center resources (Site 1) and remote/cloud control zones (Site 2). It covers tools, services, and best practices for secure administration, networking, and secrets management.
