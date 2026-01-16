@@ -1,7 +1,3 @@
-# Context
-
-Hybrid infrastructure with on-premise data center and cloud environment.
-
 # Firewall Architecture Overview
 
 This project uses a dual firewall strategy:
