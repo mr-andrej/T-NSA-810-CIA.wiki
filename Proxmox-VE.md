@@ -1,13 +1,3 @@
-## Context
-
-The project infrastructure is deployed across two sites:
-- Site 1: on-premise data center
-- Site 2: remote / cloud environment
-
-Virtualization is required to host network and system components while respecting project constraints, security requirements, and operational simplicity.
-
-The chosen virtualization platform for both sites is Promoxmox VE.
-
 ## Platform Role in the Architecture
 
 Proxmox VE is used as the virtualization layer on each site.
