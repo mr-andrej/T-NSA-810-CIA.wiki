@@ -1,7 +1,3 @@
-# Context
-
-Hybrid infrastructure with two Proxmox sites (on-premise and remote), hosting a core set of services including VPN, firewall, IPAM, and observability tools. The infrastructure needs to be scalable for future site additions and fully reproducible using automation.
-
 # Infrastructure as Code (IaC) Overview
 
 This project uses a hybrid IaC strategy:
