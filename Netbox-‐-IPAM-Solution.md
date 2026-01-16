@@ -1,16 +1,4 @@
-## 1. Context and Objectives
-
-In a hybrid infrastructure composed of multiple Proxmox sites (on-prem and remote), managing IP addresses, networks, and devices manually quickly becomes error-prone and difficult to maintain.
-
-An IPAM (IP Address Management) solution is required to:
-- Act as a **single source of truth** for network information
-- Track IP addresses, subnets, and VLANs
-- Document infrastructure components consistently
-- Support automation and future scalability
-
-For this project, **NetBox** has been selected as the IPAM solution.
-
-## 2. Selected Solution: NetBox
+## Selected Solution: NetBox
 
 ### Overview
 
@@ -23,7 +11,7 @@ It is widely used in modern infrastructures to document and manage:
 
 NetBox is API-first and well suited for automated and reproducible infrastructures.
 
-## 3. Why NetBox?
+## Why NetBox?
 
 NetBox was chosen because it:
 - Is **self-hosted** and suitable for on-prem and hybrid infrastructures
@@ -34,7 +22,7 @@ NetBox was chosen because it:
 
 It aligns with the project constraints and long-term scalability goals.
 
-## 4. NetBox Installation
+## NetBox Installation
 
 ### Deployment Model
 
@@ -61,7 +49,7 @@ Installation can be performed using:
 
 For this project, the focus is on **understanding usage and integration**, not on advanced customization so **we will use a Docker Compose configuration**.
 
-## 5. Core Usage and Configuration
+## Core Usage and Configuration
 
 ### Core Concepts Used in This Project
 
@@ -99,7 +87,7 @@ In later phases, this API can be used to:
 - Validate infrastructure consistency
 - Support future IaC workflows
 
-## 6. Minimal Viable Usage Scope (MVP)
+## Minimal Viable Usage Scope (MVP)
 
 To avoid unnecessary complexity, the project defines a **minimal viable usage scope** for NetBox.
 
@@ -124,7 +112,7 @@ To avoid unnecessary complexity, the project defines a **minimal viable usage sc
 
 These features may be considered in later project phases.
 
-## 7. Integration with the Infrastructure
+## Integration with the Infrastructure
 
 NetBox integrates with the infrastructure as follows:
 
@@ -135,7 +123,7 @@ NetBox integrates with the infrastructure as follows:
 
 NetBox does **not** enforce network configuration; it documents and validates it.
 
-## 8. Security Considerations
+## Security Considerations
 
 - NetBox is not exposed publicly
 - Access is restricted to internal networks
@@ -143,7 +131,7 @@ NetBox does **not** enforce network configuration; it documents and validates it
 - API tokens are stored securely (e.g. via Vault)
 - Regular backups are required to preserve infrastructure documentation
 
-## 9. Conclusion
+## Conclusion
 
 NetBox provides a robust and scalable IPAM solution for this hybrid infrastructure project.
 
