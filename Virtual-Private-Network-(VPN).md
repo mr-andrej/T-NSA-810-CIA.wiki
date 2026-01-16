@@ -1,11 +1,3 @@
-## Context
-
-The infrastructure is designed as a hybrid environment composed of:
-- an on-premise data center (Site 1)
-- a remote / cloud environment (Site 2)
-
-A Virtual Private Network (VPN) is required to securely interconnect these environments and to provide controlled administrative access without exposing internal systems directly to the WAN.
-
 ## VPN Technology Choice
 
 The project uses **OpenVPN** as the VPN solution.
