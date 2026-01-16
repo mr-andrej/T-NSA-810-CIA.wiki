@@ -6,8 +6,6 @@ The T-NSA-810-CIA project adopts a **mono-repository (mono-repo)** strategy over
 
 **Decision**: Single repository with structured root folders (`/infra`, `/docs`, `/scripts`, `/configs`, `/tests`)
 
----
-
 ## Table of Contents
 
 - [Context and Requirements](#context-and-requirements)
@@ -17,8 +15,6 @@ The T-NSA-810-CIA project adopts a **mono-repository (mono-repo)** strategy over
 - [GitOps Alignment](#gitops-alignment)
 - [Trade-offs and Mitigations](#trade-offs-and-mitigations)
 - [Future Scalability](#future-scalability)
-
----
 
 ## Context and Requirements
 
@@ -36,8 +32,6 @@ The T-NSA-810-CIA project adopts a **mono-repository (mono-repo)** strategy over
 4. **Deployment Model**: Single unified infrastructure deployment
 5. **Access Control**: Uniform team access (no separate permission requirements)
 6. **CI/CD Maturity**: Evolving from manual to automated deployments
-
----
 
 ## Strategy Comparison
 
@@ -89,8 +83,6 @@ T-NSA-810-CIA-automation/    # Scripts and automation
 - More complex onboarding (multiple repos to clone)
 - Difficult to ensure consistency (docs vs. actual infra)
 - Additional overhead for small team
-
----
 
 ## Justification for Mono-Repo
 
@@ -211,8 +203,6 @@ cd T-NSA-810-CIA
 
 Multi-repo would require cloning 3+ repositories and coordinating versions.
 
----
-
 ## Repository Structure
 
 Our mono-repo follows **GitOps best practices** with clear separation:
@@ -323,8 +313,6 @@ T-NSA-810-CIA/
 4. **Clear Separation**: No mixing of concerns between folders
 5. **Self-Documenting**: Structure is intuitive and discoverable
 
----
-
 ## GitOps Alignment
 
 Our mono-repo structure aligns with GitOps core principles:
@@ -354,8 +342,6 @@ Our mono-repo structure aligns with GitOps core principles:
 - **Documentation**: Lives with code, stays in sync
 - **Audit Trail**: Git history = infrastructure changelog
 - **Rollback**: `git revert` = infrastructure rollback
-
----
 
 ## Trade-offs and Mitigations
 
@@ -407,8 +393,6 @@ Our mono-repo structure aligns with GitOps core principles:
   run: terraform validate
 ```
 
----
-
 ## Future Scalability
 
 ### Adding Site 3 (Bonus Requirement)
@@ -448,8 +432,6 @@ At 10+ sites, consider:
 
 **But for this project**: 2-3 sites = mono-repo is optimal
 
----
-
 ## Conclusion
 
 The **mono-repository strategy** is the optimal choice for T-NSA-810-CIA because:
@@ -462,8 +444,6 @@ The **mono-repository strategy** is the optimal choice for T-NSA-810-CIA because
 6. **Academic Context**: Fixed scope, short timeline, learning focus
 
 The structure provides a **scalable foundation** while avoiding the **unnecessary complexity** of multi-repo coordination for a project of this size.
-
----
 
 ## References
 
