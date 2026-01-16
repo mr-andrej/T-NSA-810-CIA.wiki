@@ -4,7 +4,7 @@
 
 The T-NSA-810-CIA project adopts a **mono-repository (mono-repo)** strategy over a multi-repository approach. This decision is based on careful analysis of project scope, team structure, GitOps principles, and long-term maintainability requirements.
 
-**Decision**: Single repository with structured root folders (`/infra`, `/docs`, `/scripts`, `/configs`, `/tests`)
+**Decision**: Single repository with structured root folders (`/terraform`, `/ansible`, `/docs`, `/configs`, `/tests`)
 
 ## Table of Contents
 
@@ -40,9 +40,9 @@ The T-NSA-810-CIA project adopts a **mono-repository (mono-repo)** strategy over
 **Structure**:
 ```
 T-NSA-810-CIA/
-├── infra/          # All infrastructure code
+├── terraform/      # All terraform files
+├── ansible/        # All ansiblefiles
 ├── docs/           # All documentation
-├── scripts/        # All automation
 ├── configs/        # All configurations
 └── tests/          # All validation
 ```
@@ -101,7 +101,7 @@ A mono-repo ensures these changes are **atomically committed** together, maintai
 ```
 # Single PR can update all related components
 git commit -m "Add Site 3 support"
-  - infra/networking/site3-vpn.conf
+  - terraform/networking/site3-vpn.conf
   - docs/architecture/network-diagram.svg
   - scripts/deployment/deploy-site3.sh
   - docs/runbooks/site3-deployment.md
@@ -120,7 +120,7 @@ With **5 collaborators** working on a **single infrastructure**:
 
 GitOps requires:
 - **Single source of truth**: Mono-repo provides unified state
-- **Declarative infrastructure**: All IaC lives in `/infra`
+- **Declarative infrastructure**: All IaC lives in `/terraform` and `/ansible`
 - **Version-controlled everything**: Infra + docs + scripts in one repo
 - **Automated synchronization**: Simplified with single pipeline
 
@@ -129,7 +129,7 @@ GitOps requires:
 1. Developer commits change → Git repo (mono-repo)
 2. CI validates → Entire infrastructure state in one place
 3. CD deploys → Single pipeline knows all dependencies
-4. Documentation → Always in sync with deployed state
+4. Documentation → Always in sync with the deployed state
 ```
 
 ### 4. **CI/CD Evolution**
@@ -194,11 +194,7 @@ T-NSA-810-CIA-automation: v1.3.0  # Ahead of infra!
 In a disaster scenario, **mono-repo simplifies recovery**:
 
 ```bash
-# Single clone gets EVERYTHING needed to rebuild
-git clone https://github.com/mr-andrej/T-NSA-810-CIA.git
-cd T-NSA-810-CIA
-./scripts/deployment/disaster-recovery.sh
-# Infra code + procedures + automation all present
+TODO: Figure this part out since we removed the scripts file
 ```
 
 Multi-repo would require cloning 3+ repositories and coordinating versions.
@@ -210,8 +206,7 @@ Our mono-repo follows **GitOps best practices** with clear separation:
 ```
 T-NSA-810-CIA/
 │
-├── infra/                         # Declarative infrastructure state
-│   ├── terraform/                 # Terraform IaC for provisioning
+├── terraform/                     # Terraform IaC for provisioning
 │   │   ├── proxmox/               # Proxmox provider configuration
 │   │   │   ├── main.tf
 │   │   │   ├── variables.tf
@@ -245,7 +240,7 @@ T-NSA-810-CIA/
 │   │   │   └── hosts.yml          # Static fallback inventory
 │   │   ├── group_vars/            # Group-level variables
 │   │   ├── host_vars/             # Host-level variables
-│   │   └── ansible.cfg            # Ansible configuration
+│   │   └── ansible.cfg            # Ansible configuration│   
 │   │
 │   ├── networking/                # Network configurations
 │   │   ├── vpn/                   # OpenVPN configs (managed by Ansible)
@@ -307,18 +302,17 @@ T-NSA-810-CIA/
 
 ### Design Principles
 
-1. **Declarative State** (`/infra`): All desired infrastructure state
+1. **Declarative State** (`/terraform` and `/ansible`): All desired infrastructure state
 2. **Documentation** (`/docs`): Living documentation alongside code
-3. **Automation** (`/scripts`): Runnable, version-controlled automation
-4. **Clear Separation**: No mixing of concerns between folders
-5. **Self-Documenting**: Structure is intuitive and discoverable
+3. **Clear Separation**: No mixing of concerns between folders
+4. **Self-Documenting**: Structure is intuitive and discoverable
 
 ## GitOps Alignment
 
 Our mono-repo structure aligns with GitOps core principles:
 
 ### 1. Declarative Configuration
-- **Location**: `/infra` contains all declarative infrastructure
+- **Location**: `/terraform` and `/ansible` contains all declarative infrastructure
 - **Tools**: 
   - **Terraform**: Infrastructure provisioning (VMs, networks, resources)
   - **Ansible**: Configuration management (services, applications, firewall rules)
@@ -387,7 +381,7 @@ Our mono-repo structure aligns with GitOps core principles:
 
 **Example**:
 ```yaml
-# Only run Terraform validation if /infra changed
+# Only run Terraform validation if content in `/terraform` changed
 - name: Validate Terraform
   if: contains(github.event.pull_request.changed_files, 'infra/')
   run: terraform validate
