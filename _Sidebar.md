@@ -5,6 +5,7 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 ## General Information
 - [[Home]]
 - [[Context]]
+- [[Architecture Overview]]
 
 ## Security & Access
 - [[Bastion ‐ Jump Server]]
