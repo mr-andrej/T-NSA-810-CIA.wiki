@@ -1,4 +1,4 @@
-## Proxmox VE – Virtualization Layer
+# Proxmox VE – Virtualization Layer
 
 ### Role in the Architecture
 
@@ -78,7 +78,7 @@ This approach establishes a clear and reusable architectural baseline aligned wi
 
 ---
 
-## Network Architecture
+# Network Architecture
 
 ### Design Principles
 
