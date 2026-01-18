@@ -77,3 +77,97 @@ Inter-site connectivity is extended using additional site-to-site VPN links, whi
 This approach establishes a clear and reusable architectural baseline aligned with the project’s scalability objectives.
 
 ---
+
+## Network Architecture
+
+### Design Principles
+
+The network architecture is designed according to the following principles:
+- strict separation of traffic types (admin / services)
+- least privilege access between network segments
+- no direct WAN exposure of internal workloads
+- scalability for future site integration
+
+These principles are explicitly required by the project subject and guide all network design decisions.
+
+### Site 1 – Internal Network (On-Premises)
+
+**Purpose:** host internal services and business workloads.
+
+#### Network Segment
+- **Site 1 LAN (Services)**
+  - IP range: `10.0.1.0/24`
+  - Hosts application servers, databases, and internal services
+  - Not exposed to the WAN
+
+All virtual machines on Site 1 use **host-based firewalls (nftables)** to restrict access to strictly required ports and sources.
+
+There is no public DMZ on Site 1.  
+Services are intentionally accessible **only through internal routing over the VPN**, ensuring minimal exposure.
+
+### Site 2 – Remote / Cloud Network
+
+**Purpose:** act as the security and access control layer.
+
+#### Network Segment
+
+- Admin Network (VPN)
+  - IP range: 192.168.20.0/24
+  - Terminates site-to-site VPN and admin VPN connections
+  - Hosts the perimeter firewall (pfSense), bastion host, and operational tooling
+  - Access to monitoring and ops services is restricted via bastion and firewall rules
+
+No business applications or databases are deployed on Site 2.
+
+### VPN Integration and Routing
+
+A site-to-site VPN connects Site 1 and Site 2.
+
+- VPN termination point: **Site 2 (pfSense)**
+- Routed subnets:
+  - `10.0.1.0/24` (Site 1 – Services LAN)
+  - `192.168.20.0/24` (Site 2 – Admin)
+
+All administrative access to Site 1 transits through:
+1. VPN
+2. Bastion host
+3. Internal routing
+
+### DNS Forwarding
+
+DNS forwarding is implemented between sites to allow internal name resolution.
+
+- Site 2 acts as the primary DNS forwarder
+- Internal domains (e.g. `.internal`) are resolved across the VPN
+- No internal DNS zones are exposed externally
+
+### IP Addressing and IPAM Compatibility
+
+The IP addressing scheme follows a simple and extensible convention:
+- one `/24` subnet per site and per role
+- no overlapping address spaces
+- prefixes are documented and managed in NetBox (IPAM)
+
+This design ensures compatibility with automation and simplifies onboarding of additional sites.
+
+### Risks and Mitigations
+
+**Risk:** overlapping subnets between sites  
+**Mitigation:** centralized IPAM (NetBox) as the source of truth
+
+**Risk:** excessive lateral movement  
+**Mitigation:** strict firewall rules and segmented access paths
+
+**Risk:** loss of control in case of incident  
+**Mitigation:** emergency cut-off via VPN and firewall rules without impacting recovery
+
+### Scalability
+
+The network architecture is designed to support additional sites.
+
+For each new site:
+- a new non-overlapping subnet is allocated
+- the same segmentation principles apply
+- VPN routing and DNS forwarding are extended
+
+This ensures a consistent and reusable architectural baseline.
