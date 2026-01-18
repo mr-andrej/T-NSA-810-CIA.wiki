@@ -1,5 +1,3 @@
-# Architecture Overview
-
 ## Proxmox VE – Virtualization Layer
 
 ### Role in the Architecture
