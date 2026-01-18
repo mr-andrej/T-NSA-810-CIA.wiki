@@ -171,3 +171,97 @@ For each new site:
 - VPN routing and DNS forwarding are extended
 
 This ensures a consistent and reusable architectural baseline.
+
+---
+
+# Bastion Host Architecture
+
+### Role and Purpose
+
+The bastion host acts as the **single controlled entry point** for all administrative access to the infrastructure.
+
+Its primary goals are to:
+- provide secure external access without exposing internal networks
+- centralize authentication, authorization, and logging
+- enforce least privilege access
+- reduce the attack surface of the on-premise site
+
+The bastion host is a mandatory hop for all administrative operations.
+
+### Placement and Justification
+
+The bastion host is deployed on **Site 2 (Remote / Cloud)**.
+
+This placement is intentional and aligned with the project objectives:
+- Site 2 is designed as the security and control layer
+- External access is limited to the remote site only
+- The on-premise site (Site 1) remains fully isolated from the WAN
+
+This design ensures that a compromise of the bastion does not directly expose internal workloads and allows centralized control of access policies.
+
+### Authentication and Authorization
+
+Authentication to the bastion host is strictly enforced:
+
+- SSH **key-based authentication only**
+- Password authentication disabled
+- Optional MFA can be added at the VPN or SSH layer
+- Access restricted to authorized administrator accounts
+
+Authorization policies follow a **role-based model**:
+- only admin users are allowed to connect
+- access scopes are limited to required targets
+- no shared or generic accounts
+
+### Allowed Traffic Flows
+
+**Inbound traffic:**
+- SSH (TCP 22) from VPN clients only
+
+**Outbound traffic:**
+- SSH to internal resources on Site 1 (via VPN)
+- SSH to monitoring and operational services
+- No direct internet access
+
+All other traffic is explicitly denied by firewall rules.
+
+### Logging, Auditing, and Monitoring
+
+All bastion activity is fully logged:
+- SSH session logs
+- command execution traces
+- authentication attempts
+
+Logs are forwarded to the centralized logging platform (Elasticsearch), enabling:
+- auditing of administrative actions
+- incident investigation
+- detection of abnormal behavior
+
+The bastion host itself is monitored as part of the overall observability stack.
+
+### Firewall Integration and Exposure Control
+
+Firewall rules on Site 2 enforce:
+- bastion exposure only through the VPN
+- strict filtering of inbound and outbound traffic
+- no direct access to Site 1 without passing through the bastion
+
+The bastion integrates with the firewall as a controlled access gateway rather than a general-purpose server.
+
+### Emergency Cut-Off and Recovery Strategy
+
+An emergency cut-off (kill switch) strategy is implemented:
+- VPN or SSH access can be blocked at the firewall level
+- Internal services remain isolated
+- The bastion can be selectively re-enabled for recovery
+
+This approach ensures that emergency isolation does not prevent infrastructure recovery or administrative intervention.
+
+### Scalability and Future Sites
+
+The bastion architecture is designed to scale with additional sites:
+- each new site can reuse the same bastion access model
+- routing and access rules are extended via VPN
+- no changes are required on internal sites
+
+This establishes a reusable and consistent administrative access baseline across the infrastructure.
