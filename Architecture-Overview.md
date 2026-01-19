@@ -1,3 +1,94 @@
+# Global Infrastructure Diagram
+
+This diagram represents the consolidated view of the hybrid infrastructure architecture and brings together all design decisions validated in previous tickets.
+
+It serves as the reference diagram for **Follow-up 1 validation**.
+
+<img width="1200" height="700" alt="Infrastructure drawio (9)" src="https://github.com/user-attachments/assets/e1190c21-bf69-4e83-8ec7-53d5aa37c574" />
+
+### Diagram Overview
+
+The infrastructure is composed of two sites:
+
+- **Site 1 – On-Premises**
+  - Hosts internal workloads and data
+  - Fully isolated from direct WAN access
+  - Protected by host-based firewalls (nftables)
+
+- **Site 2 – Remote / Cloud**
+  - Acts as the security, access, and control layer
+  - Hosts firewall, VPN termination, bastion, and observability services
+  - Serves as the central hub for current and future sites
+
+All administrative and service access is restricted to authenticated VPN clients.
+
+### Key Architectural Elements Shown
+
+The diagram includes and highlights:
+
+- Site separation and network boundaries
+- LAN and Admin network segmentation
+- Site-to-site VPN tunnels and routed subnets
+- pfSense firewalls as primary control points
+- Bastion host as the single administrative entry point
+- Monitoring and logging services (NetBox, Elasticsearch)
+- DNS forwarding via pfSense
+- Emergency cut-off (kill switch) mechanisms
+
+Traffic flows, allowed ports, and security restrictions are explicitly annotated.
+
+### Design Principles Illustrated
+
+The diagram reflects the following principles:
+
+- **Least privilege**: only required flows are allowed
+- **Traffic separation**: admin, service, and monitoring traffic are isolated
+- **Deny-by-default**: enforced at firewall and VM level
+- **No direct WAN exposure**: internal services are never publicly accessible
+- **Recovery-friendly isolation**: emergency cut-off without administrative lockout
+
+The absence of a public DMZ is intentional and justified by the lack of publicly exposed services.
+
+### Scalability and Extensibility
+
+The architecture is designed to scale:
+
+- Site 2 operates as a hub in a hub-and-spoke VPN model
+- Additional sites can be added without modifying existing ones
+- Network addressing and routing conventions are reusable
+- Control points remain centralized and auditable
+
+Visual space is intentionally preserved in the diagram to support future site integration.
+
+### References to Detailed Documentation
+
+This diagram is complemented by the following architecture sections:
+- Proxmox VE – Virtualization Layer
+- Network Segmentation and Addressing
+- Bastion Host Architecture
+- Key Control Points and Security Rules
+- VPN Architecture – OpenVPN
+
+Each section provides detailed rationale and configuration examples.
+
+### Diagram Files and Review Process
+
+The diagram is created using **Draw.io** and provided in the following formats:
+- Editable source file via [this link](https://drive.google.com/file/d/1119HAxnBc6-WvZoBgFGuCiQzV4mQnV9I/view?usp=sharing)
+- Exported image (`.png` / `.pdf`) for review and submission
+
+Any feedback received during Follow-up 1 can be incorporated without reworking the architecture from scratch.
+
+### Known Assumptions and Risks
+
+- No public services are exposed at this stage
+- VPN availability is critical for administration
+- Key and certificate management must be monitored closely
+
+These points are documented and mitigated in the corresponding architecture sections.
+
+---
+
 # Proxmox VE – Virtualization Layer
 
 ### Role in the Architecture
