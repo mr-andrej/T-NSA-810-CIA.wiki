@@ -5,6 +5,7 @@ This diagram represents the consolidated view of the hybrid infrastructure archi
 It serves as the reference diagram for **Follow-up 1 validation**.
 
 [Open original diagram format](https://drive.google.com/file/d/1119HAxnBc6-WvZoBgFGuCiQzV4mQnV9I/view?usp=sharing)
+<br />
 <img width="1200" height="550" alt="Infrastructure drawio (9)" src="https://github.com/user-attachments/assets/e1190c21-bf69-4e83-8ec7-53d5aa37c574" />
 
 ### Diagram Overview
