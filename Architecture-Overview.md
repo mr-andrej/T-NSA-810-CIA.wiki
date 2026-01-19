@@ -265,3 +265,200 @@ The bastion architecture is designed to scale with additional sites:
 - no changes are required on internal sites
 
 This establishes a reusable and consistent administrative access baseline across the infrastructure.
+
+---
+
+# Key Control Points and Security Rules
+
+This section identifies the primary security control points of the infrastructure and documents the core traffic rules enforced across both sites.  
+The objective is to apply **least privilege**, strict **traffic separation**, and provide an **emergency cut-off mechanism** without preventing recovery.
+
+### Primary Control Points
+
+#### Site 2 – Perimeter Firewall (pfSense)
+
+The pfSense virtual machine on Site 2 acts as the main security enforcement point for the entire infrastructure.
+
+Responsibilities:
+- VPN termination (site-to-site and admin access)
+- Ingress and egress traffic filtering
+- DNS forwarding between sites
+- Emergency cut-off (kill switch) enforcement
+
+pfSense is the only component exposed to external networks.
+
+#### Site 1 – Host-Based Firewalls (nftables)
+
+Site 1 does not expose any services directly to the WAN.
+
+Each virtual machine enforces:
+- a local nftables firewall
+- deny-by-default policies
+- explicit allow rules for required internal services only
+
+This ensures internal segmentation even if perimeter controls are bypassed.
+
+### VPN and Routing Control
+
+A site-to-site VPN connects Site 1 and Site 2.
+
+Rules enforced:
+- only routed subnets are reachable through the tunnel
+- no full-mesh or wildcard routing
+- DNS queries are forwarded through pfSense to ensure consistent resolution
+
+Admin access is only possible through VPN authentication.
+
+### Bastion Host as a Controlled Access Point
+
+The bastion host on Site 2 is the **single administrative entry point** to internal resources.
+
+Allowed inbound traffic:
+- SSH (TCP 22) from authenticated VPN clients only
+
+Allowed outbound traffic:
+- SSH to Site 1 internal virtual machines
+- SSH to monitoring / operations services
+
+Explicitly denied:
+- direct internet access
+- lateral access to non-administrative networks
+
+All SSH sessions are logged and forwarded to the observability stack.
+
+### Emergency Cut-Off (Kill Switch) Strategy
+
+An emergency cut-off mechanism is implemented at the **firewall level (pfSense)**.
+
+When activated:
+- all VPN tunnels can be disabled
+- all inter-site routing is blocked
+- external access to internal networks is immediately stopped
+
+Recovery remains possible because:
+- pfSense management access is preserved
+- the bastion host remains reachable for remediation
+- rules can be re-enabled manually or via scripted rollback
+
+This strategy allows rapid isolation without locking out administrators.
+
+### Logging and Observability Integration
+
+All critical control points generate logs:
+- firewall rule hits and drops (pfSense)
+- SSH access and commands (bastion)
+- service-level logs (VM firewalls)
+
+Logs are centralized in Elasticsearch, enabling:
+- audit trails
+- incident investigation
+- detection of unauthorized access attempts
+
+### Security Principles Applied
+
+The following principles guide all rule definitions:
+- deny-by-default
+- least privilege access
+- strict separation between admin, user, and service traffic
+- no direct WAN exposure of internal services
+
+These rules form a reusable security baseline that supports the integration of additional sites in the future.
+
+---
+
+# VPN Architecture – OpenVPN
+
+This section describes the site-to-site VPN architecture used to securely interconnect Site 1 (on-premises) and Site 2 (remote / cloud).
+
+The VPN design prioritizes security, traffic separation, and scalability while remaining aligned with project constraints.
+
+### VPN Termination and Topology
+
+The VPN is implemented using **OpenVPN** and is terminated on the **pfSense firewall located on Site 2**.
+
+- Site 2 acts as the **central VPN hub**
+- Site 1 connects as a routed remote site
+- Proxmox VE does not participate in routing or VPN termination
+
+This hub-and-spoke model allows additional sites to be added without modifying existing site configurations.
+
+### Routed Subnets and Traffic Scope
+
+The VPN operates in **routed mode**, not bridged mode.
+
+Advertised subnets include:
+- Site 1 LAN: `10.0.1.0/24`
+- Site 2 LAN: `192.168.20.0/24`
+
+Only explicitly defined subnets are routed through the VPN:
+- no wildcard routes
+- no full network exposure
+- no lateral access outside defined scopes
+
+This enforces strict traffic separation and least privilege.
+
+### Encryption and Authentication
+
+The VPN configuration follows OpenVPN best practices:
+
+- Encryption: **AES-256**
+- Key exchange: TLS with certificates
+- Authentication: certificate-based (no shared secrets)
+- Perfect Forward Secrecy enabled
+
+Credentials and keys are managed centrally and rotated as part of security operations.
+
+### DNS Forwarding Integration
+
+DNS resolution between sites is handled through **pfSense**:
+
+- Site 1 forwards internal DNS queries through the VPN
+- pfSense resolves or forwards queries as needed
+- Internal domain names remain consistent across sites
+
+This avoids split-brain DNS scenarios and simplifies service discovery.
+
+### Traffic Separation and Access Control
+
+The VPN strictly separates traffic types:
+
+- administrative traffic (VPN + bastion)
+- service-to-service traffic (internal routing)
+- monitoring and logging traffic
+
+No application or database traffic is exposed to external networks.
+All administrative access must pass through the VPN and the bastion host.
+
+### Monitoring and Observability
+
+VPN health and activity are monitored through:
+- OpenVPN status logs
+- connection and tunnel metrics
+- firewall rule logs on pfSense
+
+Logs are forwarded to the centralized observability stack (Elasticsearch), enabling:
+- tunnel availability monitoring
+- detection of abnormal connection patterns
+- auditing of VPN access events
+
+### Risks and Mitigation Strategies
+
+Identified risks include:
+- key compromise
+- misconfigured routes
+- VPN performance bottlenecks
+
+Mitigations:
+- certificate-based authentication with rotation
+- minimal routed subnets
+- monitoring of tunnel health and throughput
+- emergency cut-off mechanism at the firewall level
+
+### Scalability Considerations
+
+The VPN architecture is designed to scale horizontally:
+- new sites connect as additional spokes
+- Site 2 remains the central control point
+- no changes required on existing sites
+
+This ensures consistent security rules and simplified operational management as the infrastructure grows.
