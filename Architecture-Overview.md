@@ -555,3 +555,50 @@ The VPN architecture is designed to scale horizontally:
 - no changes required on existing sites
 
 This ensures consistent security rules and simplified operational management as the infrastructure grows.
+
+### pfSense Syntax Examples
+
+These are sample firewall rules in pf (Packet Filter) syntax, as used in pfSense's underlying config. Add them via the pfSense GUI (Firewall > Rules) or pf.conf. I've shortened descriptions for brevity.
+
+#### 1. Inbound SSH to Bastion (VPN Clients Only)
+```
+pass in quick on $admin_if proto tcp from $vpn_clients to $bastion_ip port 22 flags S/SA keep state label "Allow SSH to Bastion from VPN"
+```
+- **Justification**: Limits SSH to VPN sources only (e.g., 192.168.20.0/24), enforcing least privilege.
+- **Testability**: Test SSH from VPN IP (succeeds) vs. non-VPN (fails); check logs.
+- **Where to add**: "Bastion Host Architecture" > "Allowed Traffic Flows" > "Inbound traffic".
+
+#### 2. Outbound SSH from Bastion (to Site 1 VMs Only)
+```
+pass out quick on $vpn_tunnel_if proto tcp from $bastion_ip to $site1_lan_net port 22 flags S/SA keep state label "Allow Bastion SSH to Site 1 VMs"
+```
+- **Justification**: Allows SSH forwarding to Site 1 (e.g., 10.0.1.0/24) via VPN; denies internet/lateral access.
+- **Testability**: SSH from bastion to Site 1 (succeeds) vs. external (fails); check states.
+- **Where to add**: "Bastion Host Architecture" > "Allowed Traffic Flows" > "Outbound traffic".
+
+#### 3. Deny-by-Default for Admin Network
+```
+block in quick on $admin_if from any to any label "Deny all non-allowed traffic on Admin Net"
+```
+- **Justification**: Catch-all block after allows, ensuring deny-by-default.
+- **Testability**: Unauthorized traffic (e.g., HTTP) drops; verify in logs.
+- **Where to add**: "Key Control Points and Security Rules" > "Site 2 – Perimeter Firewall (pfSense)".
+
+#### 4. Allow Site-to-Site VPN Tunnel (Routed Subnets Only)
+```
+pass in quick on $wan_if proto udp from $site1_vpn_peer to $pfsense_wan_ip port 1194 keep state label "Allow OpenVPN from Site 1"
+pass out quick on $vpn_tunnel_if from $admin_net to $site1_lan_net keep state label "Route Admin to Site 1 LAN"
+pass in quick on $vpn_tunnel_if from $site1_lan_net to $admin_net keep state label "Route Site 1 LAN to Admin"
+```
+- **Justification**: Enables OpenVPN (UDP/1194) and routes only defined subnets; no wildcards.
+- **Testability**: Ping across sites (succeeds); non-routed fails; check OpenVPN status.
+- **Where to add**: "VPN Architecture – OpenVPN" > "Routed Subnets and Traffic Scope".
+
+#### 5. Emergency Kill Switch (Block VPN/Routing)
+```
+block in quick on $wan_if proto udp from any to $pfsense_wan_ip port 1194 label "Kill Switch: Block VPN Inbound"
+block quick on $vpn_tunnel_if from any to any label "Kill Switch: Block All Tunnel Traffic"
+```
+- **Justification**: Blocks VPN and tunnels for isolation; recovery via pfSense management.
+- **Testability**: Add rules, VPN drops; remove to reconnect; scriptable with pfctl.
+- **Where to add**: "Key Control Points and Security Rules" > "Emergency Cut-Off (Kill Switch) Strategy".
