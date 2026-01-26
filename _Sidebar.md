@@ -6,6 +6,7 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 - [[Home]]
 - [[Context]]
 - [[Architecture Overview]]
+- [[Technical Risks]]
 
 ## Security & Access
 - [[Bastion ‐ Jump Server]]
