@@ -35,6 +35,9 @@ In the context of our project, it should be:
 - TLS encryption between Kibana and Elasticsearch
 - Restricted inbound access (admin IPs only)
 
+### Usage strategy:
+Although Kibana is the native interface for Elasticsearch, it will not be actively deployed or exposed in the initial version of the project. Elasticsearch data will instead be visualized through Grafana in order to maintain a unified observability interface. Kibana may be introduced later if advanced log forensics, complex Elastic queries, or dedicated security analytics capabilities become necessary.
+
 ## Deployment type
 For Elasticsearch and Kibana, user can install either via cloud, or self-configure. Given the context of this project, we opt for the self-managed deployment option. Also considering that we will not have multiple elasticsearch instances running so we won't need an orchestrator. And here is the official [documentation](https://www.elastic.co/docs/deploy-manage/deploy/self-managed) about how to deploy Elasticsearch and Kibana.
 ### Suggested network placement
