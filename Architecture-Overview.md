@@ -7,8 +7,7 @@ Each VLAN has its own gateway interface on pfSense.
 
 [Open original diagram format](https://drive.google.com/file/d/1119HAxnBc6-WvZoBgFGuCiQzV4mQnV9I/view?usp=sharing)
 <br/><br/>
-<img width="1100" height="563" alt="image" src="[https://github.com/user-attachments/assets/e5923293-17fd-4558-b1b3-68353d0a0756"](https://github.com/user-attachments/assets/e5923293-17fd-4558-b1b3-68353d0a0756%22) />
----
+<img width="1100" height="500" alt="image" src="https://github.com/user-attachments/assets/ff35ba0b-0b61-4a99-be6d-2655c9d47b71" />---
 
 ## Site 1 – Internal (On-Premises)
 
