@@ -6,7 +6,7 @@ It serves as the reference diagram for **Follow-up 1 validation**.
 
 [Open original diagram format](https://drive.google.com/file/d/1119HAxnBc6-WvZoBgFGuCiQzV4mQnV9I/view?usp=sharing)
 <br/><br/>
-<img width="1225" height="626" alt="image" src="https://github.com/user-attachments/assets/e5923293-17fd-4558-b1b3-68353d0a0756" />
+<img width="1100" height="563" alt="image" src="https://github.com/user-attachments/assets/e5923293-17fd-4558-b1b3-68353d0a0756" />
 
 ### Diagram Overview
 
