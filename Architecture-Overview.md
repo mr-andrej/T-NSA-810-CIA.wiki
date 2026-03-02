@@ -1,4 +1,4 @@
-# Network Architecture (Updated – VLAN-Based Design)
+# Network Architecture
 
 ## Addressing Overview
 
