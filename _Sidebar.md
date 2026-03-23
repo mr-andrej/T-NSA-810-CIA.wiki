@@ -10,7 +10,7 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 
 ## Security & Access
 - [[Bastion ‐ Jump Server]]
-- [[Firewalls]]
+- [[Firewalls - pfSense]]
 - [[Vault ‐ Secrets Management]]
 - [[Virtual Private Network (VPN)]]
 
