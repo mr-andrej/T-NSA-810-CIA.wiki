@@ -1,7 +1,5 @@
 # Runbook — Site 2 Firewall Configuration (pfSense)
 
----
-
 ## 🚧 Remaining Work / To Be Implemented
 
 The current configuration is functional but still relies on **static IP addressing** and lacks some advanced networking features.
