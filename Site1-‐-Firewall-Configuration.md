@@ -1,4 +1,4 @@
-# Related Ticket
+# Relevant Ticket
 Ticket 57: Foundational Network Configuration (S1-FW)
 What's this ticket is about
 1. VLAN configuration
