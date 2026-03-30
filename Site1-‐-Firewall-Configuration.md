@@ -12,6 +12,24 @@ What's this ticket is about
 5. VPN
    Configuring Site 1's pfSense to connect to Site 2's OpenVPN server as a client
 
+✅ Completed
+- VLAN Configuration: Created VLAN 10 (SERVERS, 10.0.10.0/24) and VLAN 20 (DATABASE, 10.0.20.0/24) on parent interface vtnet0.
+- DHCP Configuration: DHCP server enabled on both VLAN interfaces
+Three rules defined on LAN interface in order:
+Allow App Server (10.0.10.0/24) → DB (10.0.20.1/32) on TCP port 5432
+Allow DNS queries from VLAN 10 to pfSense (This firewall (self)) on port 53 TCP/UDP
+Block all other traffic from VLAN 10 to VLAN 20
+
+Two rules defined on OPT1 interface:
+Allow DB responses to App on port 5432
+Block all other traffic from VLAN 20 to VLAN 10
+
+- DNS Resolver: DNS Resolver enabled on All interfaces
+
+🔴 Blocked
+- VPN Setup: blocked on ticket #47 (OpenVPN server deployment on Site 2) which is not yet complete. Cannot configure Site 1 as a VPN client until the server side is ready.
+- DNS forwarding verification across sites: blocked on the same dependency. Domain override is pre-configured and ready, but cannot be tested until the VPN tunnel is established.
+
 # Steps
 ## VLAN configuration
 
@@ -173,3 +191,8 @@ And also make sure in WebGUI, go to System → Advanced → Admin Access that "W
 
 This is something Claude asked me to flag a constrain but I do I understand what Claude actually meant? Of course no.
 Notice that vnet0 (your WAN) and vtnet0 (your VLAN parent) look like they might be the same physical interface with different naming. In a real segmented setup you'd want WAN and LAN on separate physical interfaces.
+
+## Notes for the defense
+- VLAN segmentation is enforced at pfSense level since Proxmox bridges are not VLAN-aware in this environment — this is a known infrastructure constraint, not a design flaw
+- Firewall rules between VLAN 10 and VLAN 20 directly address evaluator feedback on inter-VLAN traffic control
+- Default-deny baseline is applied on both VLAN interfaces
