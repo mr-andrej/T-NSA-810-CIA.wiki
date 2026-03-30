@@ -15,15 +15,6 @@ What's this ticket is about
 ✅ Completed
 - VLAN Configuration: Created VLAN 10 (SERVERS, 10.0.10.0/24) and VLAN 20 (DATABASE, 10.0.20.0/24) on parent interface vtnet0.
 - DHCP Configuration: DHCP server enabled on both VLAN interfaces
-Three rules defined on LAN interface in order:
-Allow App Server (10.0.10.0/24) → DB (10.0.20.1/32) on TCP port 5432
-Allow DNS queries from VLAN 10 to pfSense (This firewall (self)) on port 53 TCP/UDP
-Block all other traffic from VLAN 10 to VLAN 20
-
-Two rules defined on OPT1 interface:
-Allow DB responses to App on port 5432
-Block all other traffic from VLAN 20 to VLAN 10
-
 - DNS Resolver: DNS Resolver enabled on All interfaces
 
 🔴 Blocked
@@ -61,39 +52,38 @@ Block all other traffic from VLAN 20 to VLAN 10
    Go to `Services → DHCP Server` and click the `LAN` tab.
    Set the following:
 
-Generale Settings -> Enable: ✓ checked Enable DHCP server on LAN interface
-Primary Address Pool -> Address Pool Range:
-Range from: 10.0.10.10
-Range to: 10.0.10.50
+   Generale Settings -> Enable: ✓ checked Enable DHCP server on LAN interface
+   Primary Address Pool -> Address Pool Range:
+   Range from: 10.0.10.10
+   Range to: 10.0.10.50
 
-Server Options -> DNS Servers
-DNS Server 1: 10.0.10.254 (pfSense itself)
+   Server Options -> DNS Servers
+   DNS Server 1: 10.0.10.254 (pfSense itself)
 
-Other DHCP Options -> Gateway
-Gateway: 10.0.10.254
-
-Then scroll down and click Save -> Apply.
+   Other DHCP Options -> Gateway
+   Gateway: 10.0.10.254
+   
+   Then scroll down and click Save -> Apply.
 
 2. DHCP Server for VLAN 20 (Database)
    Still in `Services → DHCP Server`, click the `OPT1` tab.
    Set the following:
 
-Generale Settings -> Enable: ✓ checked Enable DHCP server on OPT1 interface.
-Primary Address Pool -> Address Pool Range:
-Range from: 10.0.20.10
-Range to: 10.0.20.50
+   Generale Settings -> Enable: ✓ checked Enable DHCP server on OPT1 interface.
+   Primary Address Pool -> Address Pool Range:
+   Range from: 10.0.20.10
+   Range to: 10.0.20.50
 
-Server Options -> DNS Servers
-DNS Server 1: 10.0.20.254
+   Server Options -> DNS Servers
+   DNS Server 1: 10.0.20.254
 
-Other DHCP Options -> Gateway
-Gateway: 10.0.20.254
+   Other DHCP Options -> Gateway
+   Gateway: 10.0.20.254
 
-Then scroll down and click Save -> Apply.
+   Then scroll down and click Save -> Apply.
 
 ## Firewall rules
-
-- Go to `Firewall -> Rules`
+Go to `Firewall -> Rules`
 
 1. Select the VLAN 10 interface tab
    Add following on the LAN tab
