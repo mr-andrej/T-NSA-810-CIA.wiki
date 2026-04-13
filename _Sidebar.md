@@ -29,5 +29,6 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 
 ## Runbook
 - [[Site2 ‐ Firewall Configuration]]
+- [[Site2 ‐ OpenVPN Configuration]]
 
 <br/>
