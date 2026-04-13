@@ -98,9 +98,9 @@ Go to `Firewall -> Rules`
 - Rule 2:
   Action: `pass`
   Interface: `LAN`
-  Protocol: `Any`
+  Protocol: `TCP/UDP`
   Source: `10.0.10.0/24
-Destination: `10.0.20.0/24` Description:`Deny all other traffic VLAN10 to VLAN20`
+  Destination: `This firewall (self)` from `DNS(53)` to `DNS(53)` Description:`Allow DNS queries to pfSense`
 - Rule 3:
   Action: `Block`
   Interface: `LAN`
@@ -181,6 +181,16 @@ And also make sure in WebGUI, go to System → Advanced → Admin Access that "W
 
 This is something Claude asked me to flag a constrain but I do I understand what Claude actually meant? Of course no.
 Notice that vnet0 (your WAN) and vtnet0 (your VLAN parent) look like they might be the same physical interface with different naming. In a real segmented setup you'd want WAN and LAN on separate physical interfaces.
+
+## Justification for the firewall rules
+VLAN 10 (App Server side)
+Rule 1 — Allow App to DB on port 5432: The application server needs to read and write data to the PostgreSQL database. Port 5432 is the standard PostgreSQL port. Only this specific port is allowed, meaning the app server cannot interact with the database in any other way.
+Rule 2 — Allow DNS to pfSense on port 53: The app server needs to resolve internal hostnames (like db.site1.internal). DNS traffic is allowed only to pfSense itself, not to any external or arbitrary destination.
+Rule 3 — Block all other VLAN 10 to VLAN 20 traffic: Any traffic from the app server to the database network that doesn't match the rules above is explicitly denied. This enforces least privilege — the app server can only do what it strictly needs to, nothing more.
+
+VLAN 20 (Database side)
+Rule 1 — Allow DB responses to App on port 5432: The database needs to be able to send responses back to the app server. Without this return traffic rule, queries would be sent but answers would never arrive.
+Rule 2 — Block all other VLAN 20 to VLAN 10 traffic: The database has no legitimate reason to initiate connections toward the app server. Blocking this prevents a compromised database from being used to attack other parts of the network.
 
 ## Notes for the defense
 - VLAN segmentation is enforced at pfSense level since Proxmox bridges are not VLAN-aware in this environment — this is a known infrastructure constraint, not a design flaw
