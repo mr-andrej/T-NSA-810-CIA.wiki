@@ -168,7 +168,7 @@ Click **Save** and **Apply Changes**.
 ## Timeout error to access the pfsense login page
 
 Description:
-Cannot access pf GUI through http://5.196.51.50/, get "took too long to respond" error in browser.
+Cannot access pf GUI through http://5.196.50.51/, get "took too long to respond" error in browser.
 
 Reason (given by AI of course I know nothing):
 pfSense blocks WebGUI access on the WAN interface by default, and since I have restarted/modified things, that rule may have been reset. PfSense has a built-in anti-lockout rule that normally protects you on the LAN side. But your setup only has a WAN interface (vnet0), so you were previously accessing the WebGUI directly over WAN — which pfSense considers a security risk and may block after changes.
