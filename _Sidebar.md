@@ -13,7 +13,7 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 - [[Firewalls]]
 - [[Vault ‐ Secrets Management]]
 - [[Virtual Private Network (VPN)]]
-- [[Emergency VPN Cut-Off & Recovery Procedure]]
+- [[Emergency VPN Cut‐Off & Recovery Procedure]]
 
 ## Infrastructure Management
 - [[Infrastructure as code tools]]
