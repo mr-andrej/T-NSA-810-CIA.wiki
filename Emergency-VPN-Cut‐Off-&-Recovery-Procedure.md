@@ -60,10 +60,3 @@ The Bastion (S2-JS, `192.168.10.10`) is always reachable directly from the inter
 |---|---|---|
 | Client stopped on Site 1 | ~35 seconds on Site 2 | < 35s after client restart |
 | Server stopped on Site 2 | Immediate on Site 1 | < 35s after server restart |
- 
----
- 
-## Related Runbooks
- 
-- [Site-to-Site VPN Setup — Site 2 Server](./s2s-vpn-runbook.md)
-- [Site-to-Site VPN Setup — Site 1 Client](./s2s-vpn-site1-runbook.md)
