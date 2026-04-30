@@ -17,10 +17,6 @@ What's this ticket is about
 - DHCP Configuration: DHCP server enabled on both VLAN interfaces
 - DNS Resolver: DNS Resolver enabled on All interfaces
 
-🔴 Blocked
-- VPN Setup: blocked on ticket #47 (OpenVPN server deployment on Site 2) which is not yet complete. Cannot configure Site 1 as a VPN client until the server side is ready.
-- DNS forwarding verification across sites: blocked on the same dependency. Domain override is pre-configured and ready, but cannot be tested until the VPN tunnel is established.
-
 # Steps
 ## VLAN configuration
 
