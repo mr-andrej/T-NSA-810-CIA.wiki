@@ -127,3 +127,129 @@ Expected result: 0% packet loss on both.
 - Only intended subnets are routable through the tunnel — no default route is pushed
 - Inter-VLAN traffic within each site remains governed by local pfSense firewall rules
 - The tunnel virtual network (`172.16.0.0/30`) is not exposed to VMs
+
+# Inter-Site Traffic Verification (Site 1 ↔ Site 2)
+
+## Objective
+
+Verify that authorized inter-site traffic flows correctly through the OpenVPN tunnel and that unauthorized traffic is blocked, in line with least-privilege principles.
+
+---
+
+## Test Scenarios
+
+### Allowed Flows
+
+| Source | Destination | Protocol | Expected Result |
+|--------|-------------|----------|-----------------|
+| S1-DB (`10.0.20.1`) | S2-MT (`192.168.20.1`) | ICMP | ✅ Pass via VPN |
+| S2-JS (`192.168.10.10`) | S2-MT (`192.168.20.1`) | TCP 22 | ✅ Pass (SSH allowed) |
+| S1-APP (`10.0.10.10`) | S1-DB (`10.0.20.1`) | TCP 5432 | ✅ Pass (SQL allowed) |
+
+### Blocked Flows
+
+| Source | Destination | Protocol | Expected Result |
+|--------|-------------|----------|-----------------|
+| S2-MT (`192.168.20.1`) | S2-JS (`192.168.10.10`) | ICMP | ❌ Blocked (inter-VLAN) |
+| S1-DB (`10.0.20.1`) | S1-APP (`10.0.10.10`) | ICMP | ❌ Blocked (inter-VLAN) |
+| Any | WAN direct | Any | ❌ Blocked (no WAN exposure) |
+
+---
+
+## Test Results
+
+### ✅ S1-DB → S2-MT (via VPN tunnel)
+
+```bash
+administrator@s1-db:~$ ping 192.168.20.1
+```
+
+*Screenshot — ping 192.168.20.1 from S1-DB showing 0% packet loss*
+
+> Traffic routes through `ovpnc1` tunnel — confirmed by pfSense routing table showing `192.168.20.0/24` via `172.16.0.1`.
+
+---
+
+### ✅ S2-JS → S2-MT (SSH allowed)
+
+```bash
+administrator@s2-js:~$ ping 192.168.20.1
+```
+
+*Screenshot — ping S2-MT from S2-JS*
+
+---
+
+### ❌ S2-MT → S2-JS (inter-VLAN blocked)
+
+```bash
+administrator@s2-mt:~$ ping 192.168.10.10
+```
+
+*Screenshot — ping S2-JS from S2-MT showing blocked/unreachable*
+
+> Blocked by pfSense OPT2 rule: `Block OPT2 subnets → OPT1 subnets`.
+
+---
+
+### ❌ S1-DB → S1-APP (inter-VLAN blocked)
+
+```bash
+administrator@s1-db:~$ ping 10.0.10.10
+```
+
+*Screenshot — ping S1-APP from S1-DB showing blocked/unreachable*
+
+> Blocked by pfSense Site 1 OPT2 rule: deny inter-VLAN traffic.
+
+---
+
+## VPN Encryption Verification
+
+The VPN tunnel uses the following encryption parameters (configured on both pfSense endpoints):
+
+| Parameter | Value |
+|-----------|-------|
+| Protocol | UDP4 |
+| Mode | Peer to Peer (SSL/TLS) |
+| Data Ciphers | AES-256-GCM, AES-128-GCM, CHACHA20-POLY1305 |
+| Digest | SHA256 |
+| Tunnel Network | `172.16.0.0/30` |
+
+Traffic between sites is fully encrypted end-to-end through the tunnel. No plaintext inter-site traffic is exposed on the WAN interface.
+
+*Screenshot — Status → OpenVPN showing tunnel connected with bytes sent/received*
+
+---
+
+## Routing Verification
+
+On pfSense Site 1 (**Diagnostics → Routes**), the following VPN routes are present after tunnel establishment:
+
+| Destination | Gateway | Interface |
+|-------------|---------|-----------|
+| `192.168.10.0/24` | `172.16.0.1` | ovpnc1 |
+| `192.168.20.0/24` | `172.16.0.1` | ovpnc1 |
+
+*Screenshot — Diagnostics → Routes showing VPN routes via ovpnc1*
+
+> Routes are automatically re-negotiated on OpenVPN reconnect — routing survives service restart.
+
+---
+
+## Reproducibility
+
+All tests can be reproduced by:
+
+1. Ensuring the OpenVPN tunnel is connected (**Status → OpenVPN**)
+2. Running the ping commands above from the respective VMs
+3. Verifying firewall rules are applied (**Firewall → Rules → OPT1/OPT2/OpenVPN**)
+
+---
+
+## Notes
+
+- Default policy on all interfaces is **DENY ALL** — only explicitly allowed traffic passes
+- No direct WAN exposure exists for any VM — all administrative access goes through the VPN
+- Inter-VLAN traffic within each site is governed by local pfSense firewall rules
+- The VPN tunnel network (`172.16.0.0/30`) is not directly accessible from VMs
