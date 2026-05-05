@@ -146,6 +146,110 @@ Navigate to:
 - IP: `192.168.20.10/24`
 - Gateway: `192.168.20.1`
 
+## 6.1 Configure VLAN Interfaces on Guest VMs (Ubuntu)
+
+> ⚠️ In this environment, Proxmox bridges are not VLAN-aware.
+> VLAN tagging is handled by pfSense on the firewall side, but guest VMs
+> connected to the trunk bridge (`vmbr137`) must also create VLAN
+> sub-interfaces to properly send and receive tagged frames.
+
+Since `vmbr137` operates as a trunk, all frames arriving on the VM's
+`enp6s18` interface are VLAN-tagged. Without a sub-interface, Linux
+ignores these tagged frames entirely. Creating `enp6s18.10` or
+`enp6s18.20` tells the kernel to handle only frames with the matching
+VLAN tag.
+
+---
+
+### Temporary configuration (for testing)
+
+**DMZ VM (VLAN 10):**
+```bash
+sudo ip link add link enp6s18 name enp6s18.10 type vlan id 10
+sudo ip link set enp6s18 up
+sudo ip link set enp6s18.10 up
+sudo ip addr add 192.168.10.10/24 dev enp6s18.10
+sudo ip route add default via 192.168.10.1 dev enp6s18.10
+```
+
+**Monitoring VM (VLAN 20):**
+```bash
+sudo ip link add link enp6s18 name enp6s18.20 type vlan id 20
+sudo ip link set enp6s18 up
+sudo ip link set enp6s18.20 up
+sudo ip addr add 192.168.20.1/24 dev enp6s18.20
+sudo ip route add default via 192.168.20.254 dev enp6s18.20
+```
+
+---
+
+### Persistent configuration (Netplan — Ubuntu 24.04)
+
+Edit `/etc/netplan/50-cloud-init.yaml`:
+
+**DMZ VM (VLAN 10):**
+```yaml
+network:
+  version: 2
+  ethernets:
+    enp6s18:
+      dhcp4: false
+  vlans:
+    enp6s18.10:
+      id: 10
+      link: enp6s18
+      addresses: [192.168.10.10/24]
+      routes:
+        - to: default
+          via: 192.168.10.1
+```
+
+**Monitoring VM (VLAN 20):**
+```yaml
+network:
+  version: 2
+  ethernets:
+    enp6s18:
+      dhcp4: false
+  vlans:
+    enp6s18.20:
+      id: 20
+      link: enp6s18
+      addresses: [192.168.20.1/24]
+      routes:
+        - to: default
+          via: 192.168.20.254
+```
+
+Apply with:
+```bash
+sudo netplan apply
+```
+
+---
+
+### Important notes
+
+- Do **not** assign an IP directly on `enp6s18` — leave it without an address, just up
+- The pfSense OPT2 interface (VLAN 20) must use a different IP than the Monitoring VM.  
+  In our setup: pfSense OPT2 = `192.168.20.254`, Monitoring VM = `192.168.20.1`
+- After applying, verify with `ip a` that the sub-interface is UP and has the correct IP
+- Verify routing with `ip route` — default gateway must point to pfSense
+
+---
+
+### Validation
+
+From the Monitoring VM:
+```bash
+ping 192.168.20.254   # pfSense OPT2 — must respond
+ping 192.168.10.1     # pfSense OPT1 — tests inter-VLAN routing
+ping 192.168.10.10    # DMZ VM — end-to-end test
+```
+
+> If `ping 192.168.20.254` fails, check that pfSense has an ICMP Pass rule
+> on OPT2 with source `192.168.20.0/24` and destination `This Firewall (self)`.
+
 ---
 
 ## 7. Configure Firewall Rules
