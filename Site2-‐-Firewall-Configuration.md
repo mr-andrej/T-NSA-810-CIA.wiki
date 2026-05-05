@@ -68,10 +68,10 @@ Navigate to:
 
 Create:
 
-| VLAN ID | Parent Interface | Description              |
-|--------|------------------|--------------------------|
-| 10     | vtnet1 (LAN)     | DMZ                      |
-| 20     | vtnet1 (LAN)     | Monitoring / IPAM        |
+| VLAN ID | Parent Interface | Description       |
+|---------|------------------|-------------------|
+| 10      | vtnet1 (LAN)     | DMZ               |
+| 20      | vtnet1 (LAN)     | Monitoring / IPAM |
 
 ---
 
@@ -98,7 +98,7 @@ Navigate to:
 ### VLAN 20 (OPT2 — Monitoring)
 
 - Enable interface
-- Static IPv4: `192.168.20.1/24`
+- Static IPv4: `192.168.20.254/24`
 - No upstream gateway
 
 ---
@@ -116,8 +116,10 @@ Navigate to:
 ### Monitoring VM
 
 - Bridge: `vmbr137`
-- IP: `192.168.20.10/24`
-- Gateway: `192.168.20.1`
+- IP: `192.168.20.1/24`
+- Gateway: `192.168.20.254`
+
+---
 
 ## 6.1 Configure VLAN Interfaces on Guest VMs (Ubuntu)
 
@@ -134,33 +136,11 @@ VLAN tag.
 
 ---
 
-### Temporary configuration (for testing)
-
-**DMZ VM (VLAN 10):**
-```bash
-sudo ip link add link enp6s18 name enp6s18.10 type vlan id 10
-sudo ip link set enp6s18 up
-sudo ip link set enp6s18.10 up
-sudo ip addr add 192.168.10.10/24 dev enp6s18.10
-sudo ip route add default via 192.168.10.1 dev enp6s18.10
-```
-
-**Monitoring VM (VLAN 20):**
-```bash
-sudo ip link add link enp6s18 name enp6s18.20 type vlan id 20
-sudo ip link set enp6s18 up
-sudo ip link set enp6s18.20 up
-sudo ip addr add 192.168.20.1/24 dev enp6s18.20
-sudo ip route add default via 192.168.20.254 dev enp6s18.20
-```
-
----
-
 ### Persistent configuration (Netplan — Ubuntu 24.04)
 
 Edit `/etc/netplan/50-cloud-init.yaml`:
 
-**DMZ VM (VLAN 10):**
+**DMZ VM / Bastion (VLAN 10):**
 ```yaml
 network:
   version: 2
@@ -172,6 +152,9 @@ network:
       id: 10
       link: enp6s18
       addresses: [192.168.10.10/24]
+      nameservers:
+        addresses: [192.168.10.1, 8.8.8.8]
+        search: [site2.internal]
       routes:
         - to: default
           via: 192.168.10.1
@@ -189,6 +172,9 @@ network:
       id: 20
       link: enp6s18
       addresses: [192.168.20.1/24]
+      nameservers:
+        addresses: [192.168.20.254, 8.8.8.8]
+        search: [site2.internal]
       routes:
         - to: default
           via: 192.168.20.254
@@ -201,11 +187,43 @@ sudo netplan apply
 
 ---
 
+### Configure systemd-resolved
+
+Edit `/etc/systemd/resolved.conf` and set the DNS server to the pfSense interface IP:
+
+**DMZ VM (VLAN 10):**
+```ini
+[Resolve]
+DNS=192.168.10.1
+FallbackDNS=8.8.8.8
+```
+
+**Monitoring VM (VLAN 20):**
+```ini
+[Resolve]
+DNS=192.168.20.254
+FallbackDNS=8.8.8.8
+```
+
+Apply with:
+```bash
+sudo systemctl restart systemd-resolved
+```
+
+Verify with:
+```bash
+resolvectl status
+```
+
+> The `Current DNS Server` for the VLAN sub-interface must point to the pfSense gateway, not `8.8.8.8`.
+
+---
+
 ### Important notes
 
 - Do **not** assign an IP directly on `enp6s18` — leave it without an address, just up
-- The pfSense OPT2 interface (VLAN 20) must use a different IP than the Monitoring VM.  
-  In our setup: pfSense OPT2 = `192.168.20.254`, Monitoring VM = `192.168.20.1`
+- The pfSense OPT2 interface (VLAN 20) uses `192.168.20.254`, the Monitoring VM uses `192.168.20.1`
+- pfSense must be in `DNS=` **first** in both Netplan and `resolved.conf` for internal DNS to work
 - After applying, verify with `ip a` that the sub-interface is UP and has the correct IP
 - Verify routing with `ip route` — default gateway must point to pfSense
 
@@ -213,15 +231,24 @@ sudo netplan apply
 
 ### Validation
 
-From the Monitoring VM:
+**From the Bastion VM (VLAN 10):**
 ```bash
-ping 192.168.20.254   # pfSense OPT2 — must respond
-ping 192.168.10.1     # pfSense OPT1 — tests inter-VLAN routing
-ping 192.168.10.10    # DMZ VM — end-to-end test
+ping firewall.site2.internal   # pfSense — DNS resolution test
+ping bastion.site2.internal    # self — loopback DNS test
+ping ops.site2.internal        # Monitoring VM — inter-VLAN (blocked by firewall, DNS should still resolve)
+ping google.com                # Internet access test
 ```
 
-> If `ping 192.168.20.254` fails, check that pfSense has an ICMP Pass rule
-> on OPT2 with source `192.168.20.0/24` and destination `This Firewall (self)`.
+**From the Monitoring VM (VLAN 20):**
+```bash
+ping firewall.site2.internal   # pfSense — DNS resolution test
+ping ops.site2.internal        # self — loopback DNS test
+ping bastion.site2.internal    # Bastion VM — inter-VLAN (blocked by firewall, DNS should still resolve)
+ping google.com                # Internet access test
+```
+
+> 0% packet loss on inter-VLAN pings is not expected — firewall rules enforce zone separation.
+> DNS resolution succeeding (name resolves to correct IP) is the validation criterion.
 
 ---
 
@@ -241,20 +268,36 @@ Navigate to:
 
 ### VLAN 10 (OPT1 — DMZ)
 
-| Action | Source        | Destination   | Protocol | Description |
-|--------|--------------|--------------|----------|------------|
-| Pass   | VLAN10 net   | any          | any      | Allow DMZ → Internet |
-| Pass   | VLAN10 net   | VLAN20 net   | TCP 22   | SSH to Monitoring |
-| Block  | VLAN10 net   | VLAN20 net   | any      | Block other traffic |
+Navigate to:  
+`Firewall > Rules > OPT1`
+
+| Action | Protocol    | Source        | Destination   | Port | Description          |
+|--------|-------------|---------------|---------------|------|----------------------|
+| Pass   | TCP/UDP     | OPT1 subnets  | *             | 53   | Allow DNS queries    |
+| Pass   | TCP         | OPT1 subnets  | OPT2 subnets  | 22   | SSH to Monitoring    |
+| Block  | TCP         | OPT1 subnets  | OPT2 subnets  | *    | Block other to VLAN20|
+| Pass   | TCP         | OPT1 subnets  | *             | *    | Allow DMZ → Internet |
+
+> ⚠️ Use `OPT1 subnets` as source, not `OPT1 address` — the latter refers only to the pfSense interface IP, not the whole subnet.
 
 ---
 
 ### VLAN 20 (OPT2 — Monitoring)
 
-| Action | Source        | Destination   | Protocol | Description |
-|--------|--------------|--------------|----------|------------|
-| Pass   | VLAN20 net   | any          | TCP 80/443 | Internet access |
-| Block  | VLAN20 net   | VLAN10 net   | any      | Block access to DMZ |
+Navigate to:  
+`Firewall > Rules > OPT2`
+
+| Action | Protocol    | Source        | Destination   | Port    | Description              |
+|--------|-------------|---------------|---------------|---------|--------------------------|
+| Pass   | TCP/UDP     | OPT2 subnets  | *             | 53      | Allow DNS queries        |
+| Pass   | IPv4 ICMP   | OPT2 subnets  | *             | *       | Allow ICMP               |
+| Block  | TCP         | OPT2 subnets  | OPT1 subnets  | *       | Block access to DMZ      |
+| Pass   | UDP         | OPT2 subnets  | *             | 53      | Allow DNS (UDP)          |
+| Pass   | TCP         | OPT2 subnets  | *             | 80      | Allow HTTP               |
+| Pass   | TCP         | OPT2 subnets  | *             | 443     | Allow HTTPS              |
+| Pass   | IPv4 ICMP   | *             | This Firewall | *       | Allow ICMP to pfSense    |
+
+> ⚠️ Use `OPT2 subnets` as source, not `OPT2 address`.
 
 ---
 
@@ -268,6 +311,9 @@ Enable:
 - Register DHCP leases
 - Register DHCP static mappings
 - Register OpenVPN clients
+- **Enable Forwarding Mode** (under DNS Query Forwarding)
+
+Upstream DNS servers are configured in **System → General Setup → DNS Servers** (e.g. `8.8.8.8`).
 
 ---
 
@@ -276,13 +322,13 @@ Enable:
 Navigate to:  
 `Services > DNS Resolver > Host Overrides`
 
-Add:
+| Host     | Domain         | IP Address    | Description       |
+|----------|----------------|---------------|-------------------|
+| bastion  | site2.internal | 192.168.10.10 | Bastion VM        |
+| ops      | site2.internal | 192.168.20.1  | Monitoring VM     |
+| firewall | site2.internal | 192.168.1.254 | pfSense Firewall  |
 
-| Host     | Domain           | IP Address       | Description            |
-|----------|------------------|------------------|------------------------|
-| bastion  | site2.internal   | 192.168.10.10    | Bastion VM             |
-| monitor  | site2.internal   | 192.168.20.10    | Monitoring VM          |
-| firewall | site2.internal   | 192.168.1.254    | pfSense Firewall       |
+> Format: `<host>.<domain>` — e.g. `bastion.site2.internal`, `firewall.site2.internal`
 
 ---
 
@@ -297,7 +343,7 @@ Add:
 
 ## 11. DHCP Server Configuration
 
-## Overview
+### Overview
 
 pfSense is configured as the DHCP server for each VLAN interface.
 All existing machines use static IP assignments configured directly on the hosts — the DHCP pool is reserved for temporary or future devices.
@@ -306,19 +352,19 @@ All existing machines use static IP assignments configured directly on the hosts
 
 ---
 
-## DHCP Scopes
+### DHCP Scopes
 
 | VLAN | Interface | Network | Gateway | DHCP Range |
 |------|-----------|---------|---------|------------|
 | VLAN 10 (DMZ) | vtnet1.10 | 192.168.10.0/24 | 192.168.10.1 | 192.168.10.100 – 192.168.10.200 |
 | VLAN 20 (Monitoring) | vtnet1.20 | 192.168.20.0/24 | 192.168.20.254 | 192.168.20.100 – 192.168.20.200 |
 
-> IPs below `.100` are reserved for static host assignments (servers, network equipment, VMs).  
-> Example: Bastion `192.168.10.10`, Monitoring VM `192.168.20.10`, pfSense OPT2 `192.168.20.254`
+> IPs below `.100` are reserved for static host assignments.  
+> Example: Bastion `192.168.10.10`, Monitoring VM `192.168.20.1`, pfSense OPT2 `192.168.20.254`
 
 ---
 
-## Configuration Steps
+### Configuration Steps
 
 1. Navigate to **Services → DHCP Server**
 2. Select the target VLAN interface (OPT1 or OPT2)
@@ -332,15 +378,13 @@ All existing machines use static IP assignments configured directly on the hosts
 
 ---
 
-## Static Mappings
+### Static Mappings
 
 No static DHCP mappings are configured. All hosts have their IP addresses assigned statically at the OS level via Netplan, outside of DHCP scope.
 
-See [Configure VLAN Interfaces on Guest VMs](https://github.com/mr-andrej/T-NSA-810-CIA/wiki/Site2-%E2%80%90-Firewall-Configuration#61-configure-vlan-interfaces-on-guest-vms-ubuntu) for static IP configuration details.
-
 ---
 
-## Verification
+### Verification
 
 Active leases can be monitored via **Status → DHCP Leases**.
 
@@ -348,12 +392,12 @@ Active leases can be monitored via **Status → DHCP Leases**.
 
 ---
 
-## Notes
+### Notes
 
 - No lease time customization applied (pfSense default: 7200s)
 - No DHCP exclusions configured beyond the static range separation
 - Kea DHCP backend used in place of the deprecated ISC DHCP
-- VLAN 20 gateway is `192.168.20.254` (pfSense OPT2), not `.1`
+- VLAN 20 gateway is `192.168.20.254` (pfSense OPT2)
 
 ---
 
@@ -362,10 +406,10 @@ Active leases can be monitored via **Status → DHCP Leases**.
 - [ ] WAN reachable from internet
 - [ ] pfSense accessible via LAN
 - [ ] Bastion can reach pfSense (`192.168.10.1`)
-- [ ] Bastion can reach Monitoring (`192.168.20.10`)
+- [ ] Bastion can reach Monitoring (`192.168.20.1`)
 - [ ] Monitoring cannot access DMZ
 - [ ] Internet access works from both VLANs
-- [ ] DNS resolution works internally
+- [ ] DNS resolution works internally (`firewall.site2.internal`, `bastion.site2.internal`, `ops.site2.internal`)
 - [ ] Firewall rules enforced correctly
 
 ---
@@ -376,5 +420,4 @@ Active leases can be monitored via **Status → DHCP Leases**.
 - VLAN segmentation is logically enforced via pfSense
 - In this environment, Proxmox bridges are not VLAN-aware
 - VLAN tagging behavior may differ in production environments
-
----
+- If a VM interface shows `NO-CARRIER` after config changes, a full reboot via Proxmox resolves it
