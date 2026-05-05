@@ -4,33 +4,6 @@
 
 The current configuration is functional but still relies on **static IP addressing** and lacks some advanced networking features.
 
-The following components remain to be implemented:
-
-### DHCP Server
-
-- Currently, all virtual machines are configured with **static IP addresses**
-- A DHCP server should be configured on pfSense for:
-  - VLAN10 (DMZ)
-  - VLAN20 (Monitoring)
-- This will allow:
-  - Automatic IP assignment
-  - Easier scaling of infrastructure
-  - Centralized network management
-
----
-
-### VPN Configuration
-
-- A VPN (e.g., OpenVPN or WireGuard) must be configured to:
-  - Securely access internal networks from outside
-  - Replace direct WAN exposure for administration
-- Use case:
-  - Admin connects via VPN → accesses bastion / monitoring
-- This improves:
-  - Security posture
-  - Access control
-
----
 ## Objective
 
 Configure a **pfSense firewall** on **Site 2 (cloud)** to:
@@ -319,6 +292,68 @@ Add:
 - Use a bastion host for administrative access
 - Apply least privilege between VLANs
 - Avoid exposing monitoring services externally
+
+---
+
+## 11. DHCP Server Configuration
+
+## Overview
+
+pfSense is configured as the DHCP server for each VLAN interface.
+All existing machines use static IP assignments configured directly on the hosts — the DHCP pool is reserved for temporary or future devices.
+
+> **Note:** ISC DHCP has been replaced by **Kea DHCP** (configured via System → Advanced → Networking) as ISC DHCP has reached end-of-life.
+
+---
+
+## DHCP Scopes
+
+| VLAN | Interface | Network | Gateway | DHCP Range |
+|------|-----------|---------|---------|------------|
+| VLAN 10 (DMZ) | vtnet1.10 | 192.168.10.0/24 | 192.168.10.1 | 192.168.10.100 – 192.168.10.200 |
+| VLAN 20 (Monitoring) | vtnet1.20 | 192.168.20.0/24 | 192.168.20.254 | 192.168.20.100 – 192.168.20.200 |
+
+> IPs below `.100` are reserved for static host assignments (servers, network equipment, VMs).  
+> Example: Bastion `192.168.10.10`, Monitoring VM `192.168.20.10`, pfSense OPT2 `192.168.20.254`
+
+---
+
+## Configuration Steps
+
+1. Navigate to **Services → DHCP Server**
+2. Select the target VLAN interface (OPT1 or OPT2)
+3. Check **Enable DHCP server on this interface**
+4. Set the range: `192.168.x.100` → `192.168.x.200`
+5. Set **DNS Server** to the pfSense interface IP (gateway)
+6. Save and repeat for each VLAN
+
+*Screenshot — VLAN 10 (DMZ) DHCP configuration*  
+*Screenshot — VLAN 20 (Monitoring) DHCP configuration*
+
+---
+
+## Static Mappings
+
+No static DHCP mappings are configured. All hosts have their IP addresses assigned statically at the OS level via Netplan, outside of DHCP scope.
+
+See [Configure VLAN Interfaces on Guest VMs](https://github.com/mr-andrej/T-NSA-810-CIA/wiki/Site2-%E2%80%90-Firewall-Configuration#61-configure-vlan-interfaces-on-guest-vms-ubuntu) for static IP configuration details.
+
+---
+
+## Verification
+
+Active leases can be monitored via **Status → DHCP Leases**.
+
+*Screenshot — DHCP Leases*
+
+---
+
+## Notes
+
+- No lease time customization applied (pfSense default: 7200s)
+- No DHCP exclusions configured beyond the static range separation
+- Kea DHCP backend used in place of the deprecated ISC DHCP
+- VLAN 20 gateway is `192.168.20.254` (pfSense OPT2), not `.1`
 
 ---
 
