@@ -1,194 +1,377 @@
-# Relevant Ticket
-Ticket 57: Foundational Network Configuration (S1-FW)
-What's this ticket is about
-1. VLAN configuration
-   Inside pfSense's web UI, create virtual interfaces tagged with VLAN IDs (10 for servers, 20 for database) on top of the physical network card. This is foundational, everything else depends on this being done first.
-2. DHCP configuration
-   Mapping static IPs
-3. Firewall rules
-   VLAN 10 <-> VLAN 20
-4. DNS forwarding
-   Configuring pfSense so that machines on Site 1 can resolve names like `site2.bastion.internal` by forwarding those queries through the VPN tunnel to Site 2's pfSense
-5. VPN
-   Configuring Site 1's pfSense to connect to Site 2's OpenVPN server as a client
+# Runbook — Site 1 Firewall Configuration (pfSense)
 
-✅ Completed
-- VLAN Configuration: Created VLAN 10 (SERVERS, 10.0.10.0/24) and VLAN 20 (DATABASE, 10.0.20.0/24) on parent interface vtnet0.
-- DHCP Configuration: DHCP server enabled on both VLAN interfaces
-- DNS Resolver: DNS Resolver enabled on All interfaces
+## Objective
 
-# Steps
-## VLAN configuration
+Configure a **pfSense firewall** on **Site 1 (internal)** to:
 
-1. Create the VLANs
+- Segment the network using **VLANs (logical segmentation)**
+- Provide **internal DNS resolution**
+- Restrict traffic to only required services
+- Forward DNS queries for `site2.internal` through the VPN tunnel
+- Act as **DHCP server** for each VLAN
 
-- Log in pfSense GUI
-- Go to `Interfaces -> Assignments -> VLANs -> Add`
-  For VLAN 10:
-  Parent interface: your LAN physical interface (e.g. vtnet1)
-  VLAN tag: 10
-  Description: SERVERS
+---
 
-  For VLAN 20:
-  Parent interface: same LAN physical interface
-  VLAN tag: 20
-  Description: DATABASE
+## 🏗️ Target Architecture
 
-2. Assign the VLANs
+- 1 pfSense VM (Proxmox) — `S1-FW`
+- 1 network interface:
+  - `vtnet0` → WAN (vmbr0)
+  - `vtnet0` (trunk) → VLAN parent for LAN segmentation
+- VLANs configured on LAN interface:
+  - VLAN 10 → **SERVERS** (App Server)
+  - VLAN 20 → **DATABASE** (DB Server)
 
-- Go to `Interfaces → Assignments`
-- add each VLAN as a new interface, then go into each one and set:
-  Enable the interface ✓
-  IPv4: Static
-  IP address: 10.0.10.254/24 for VLAN 10, 10.0.20.254/24 for VLAN 20
+⚠️ Note: In this environment, VLAN tagging is logically handled by pfSense.  
+Proxmox bridges are not VLAN-aware, so segmentation is enforced at firewall level.
 
-## DHCP configuration
+---
 
-1. DHCP Server for VLAN 10 (Servers)
-   Go to `Services → DHCP Server` and click the `LAN` tab.
-   Set the following:
+## 1. VLAN Configuration
 
-   Generale Settings -> Enable: ✓ checked Enable DHCP server on LAN interface
-   Primary Address Pool -> Address Pool Range:
-   Range from: 10.0.10.10
-   Range to: 10.0.10.50
+Navigate to:  
+`Interfaces > Assignments > VLANs`
 
-   Server Options -> DNS Servers
-   DNS Server 1: 10.0.10.254 (pfSense itself)
+Create:
 
-   Other DHCP Options -> Gateway
-   Gateway: 10.0.10.254
-   
-   Then scroll down and click Save -> Apply.
+| VLAN ID | Parent Interface | Description |
+|---------|------------------|-------------|
+| 10      | vtnet0 (LAN)     | SERVERS     |
+| 20      | vtnet0 (LAN)     | DATABASE    |
 
-2. DHCP Server for VLAN 20 (Database)
-   Still in `Services → DHCP Server`, click the `OPT1` tab.
-   Set the following:
+Then navigate to `Interfaces > Assignments` and assign:
 
-   Generale Settings -> Enable: ✓ checked Enable DHCP server on OPT1 interface.
-   Primary Address Pool -> Address Pool Range:
-   Range from: 10.0.20.10
-   Range to: 10.0.20.50
+- VLAN 10 → OPT1
+- VLAN 20 → OPT2
 
-   Server Options -> DNS Servers
-   DNS Server 1: 10.0.20.254
+---
 
-   Other DHCP Options -> Gateway
-   Gateway: 10.0.20.254
+## 2. Configure VLAN Interfaces
 
-   Then scroll down and click Save -> Apply.
+### OPT1 (VLAN 10 — SERVERS)
 
-## Firewall rules
-Go to `Firewall -> Rules`
+- Enable interface ✓
+- Static IPv4: `10.0.10.254/24`
+- No upstream gateway
 
-1. Select the VLAN 10 interface tab
-   Add following on the LAN tab
+### OPT2 (VLAN 20 — DATABASE)
 
-- Rule 1:
-  Action: `Pass`
-  Source: `10.0.10.0/24`
-  Protocol: `TCP`
-  Source: in dropdown list choose Network, then `10.0.10.0/24`
-  Destination: in dropdown choose Network then`10.0.20.1/32` (your DB server's IP), in Destination Port Range section keep other in the dropdown list, and then in `From` type `5432`, `To` type 5432
-  Description: `Allow App to DB PostgreSQL`
-- Rule 2:
-  Action: `pass`
-  Interface: `LAN`
-  Protocol: `TCP/UDP`
-  Source: `10.0.10.0/24
-  Destination: `This firewall (self)` from `DNS(53)` to `DNS(53)` Description:`Allow DNS queries to pfSense`
-- Rule 3:
-  Action: `Block`
-  Interface: `LAN`
-  Protocol: `Any`
-  Source: `10.0.10.0/24`
-  Destination: `10.0.20.0/24`
-  Description: `Deny all other traffic VLAN10 to VLAN20`
+- Enable interface ✓
+- Static IPv4: `10.0.20.254/24`
+- No upstream gateway
 
-Click **Save** after each rule, then click **Apply Changes** once all three are added.
+---
 
-2. Select the VLAN 20 interface tab
-   Add following on the OPT1 tab
+## 3. Configure Virtual Machines
 
-- Rule 1
-  Action: `Pass`
-  Interface: `OPT1`
-  Protocol: `TCP`
-  Source: `10.0.20.0/24`
-  Destination: `10.0.10.0/24`, port `5432`
-  Description: `Allow DB responses to App`
-- Rule 2
-  Action: `Block`
-  Interface: `OPT1`
-  Protocol: `Any`
-  Source: `10.0.20.0/24`
-  Destination: `10.0.10.0/24`
-  Description: `Deny all other traffic VLAN20 to VLAN10`
+### App Server (S1-APP)
 
-Click **Save**, then **Apply Changes**.
+- Bridge: Proxmox LAN bridge
+- IP: `10.0.10.1/24`
+- Gateway: `10.0.10.254`
 
-## DNS Forwarding
+### Database Server (S1-DB)
 
-1. DNS set up
+- Bridge: Proxmox LAN bridge
+- IP: `10.0.20.1/24`
+- Gateway: `10.0.20.254`
 
-- Go to `Services → DNS Resolver`
-  Make sure it's enabled, then check these options:
+---
 
-  Enable DNS Resolver: ✓
-  Network Interfaces: select `all`
-  Outgoing Network Interfaces: `WAN`
-  DNSSEC: ✓
-  Register DHCP leases: ✓
-  Register DHCP static mappings: ✓
+## 4. Configure VLAN Interfaces on Guest VMs (Ubuntu)
 
-Click **Save**.
+> ⚠️ In this environment, Proxmox bridges are not VLAN-aware.
+> VLAN tagging is handled by pfSense on the firewall side, but guest VMs
+> connected to the trunk bridge must also create VLAN sub-interfaces to
+> properly send and receive tagged frames.
 
-- Add Host Overrides for Site 1's own machines. Go to `Services → DNS Resolver → Host Overrides` and add:
-  | Host | Domain | IP | Description |
-  | -------- | -------------- | ----------- | --------------- |
-  | app | site1.internal | 10.0.10.1 | App Server |
-  | db | site1.internal | 10.0.20.1 | Database Server |
-  | firewall | site1.internal | 10.0.10.254 | pfSense S1-FW |
+### Persistent configuration (Netplan — Ubuntu 24.04)
 
-2. Add Domain Override for Site 2 (pre-configure for when VPN is ready)
-   Go to `Services → DNS Resolver → Domain Overrides` and add:
+**App Server — S1-APP (VLAN 10):**
 
-   | Domain         | IP         | Description                                    |
-   | -------------- | ---------- | ---------------------------------------------- |
-   | site2.internal | 172.16.0.1 | Forward Site 2 queries to S2-FW via VPN tunnel |
+Edit `/etc/netplan/00-installer-config.yaml`:
 
-Click **Save** and **Apply Changes**.
+```yaml
+network:
+  version: 2
+  ethernets:
+    enp6s18:
+      dhcp4: false
+  vlans:
+    enp6s18.10:
+      id: 10
+      link: enp6s18
+      addresses:
+        - 10.0.10.1/24
+      nameservers:
+        addresses:
+          - 10.0.10.254
+          - 8.8.8.8
+        search:
+          - site1.internal
+      routes:
+        - to: default
+          via: 10.0.10.254
+```
 
-# Comme Trouble Shooting
+**Database Server — S1-DB (VLAN 20):**
 
-## Timeout error to access the pfsense login page
+Edit `/etc/netplan/50-cloud-init.yaml`:
 
-Description:
-Cannot access pf GUI through http://5.196.50.51/, get "took too long to respond" error in browser.
+```yaml
+network:
+  version: 2
+  ethernets:
+    enp6s18:
+      dhcp4: false
+  vlans:
+    enp6s18.20:
+      id: 20
+      link: enp6s18
+      addresses:
+        - 10.0.20.1/24
+      nameservers:
+        addresses:
+          - 10.0.20.254
+          - 8.8.8.8
+        search:
+          - site1.internal
+      routes:
+        - to: default
+          via: 10.0.20.254
+```
 
-Reason (given by AI of course I know nothing):
-pfSense blocks WebGUI access on the WAN interface by default, and since I have restarted/modified things, that rule may have been reset. PfSense has a built-in anti-lockout rule that normally protects you on the LAN side. But your setup only has a WAN interface (vnet0), so you were previously accessing the WebGUI directly over WAN — which pfSense considers a security risk and may block after changes.
+Apply with:
+```bash
+sudo netplan apply
+```
 
-Solution (given by AI of course I know nothing):
-In the pfSense menu, type 8 to open a shell, then run this command `pfSsh.php playback enableallowallwan` to re-enables WebGUI access on the WAN interface.
-And also make sure in WebGUI, go to System → Advanced → Admin Access that "WebGUI redirect" and "Anti-lockout rule" are enabled. This prevents this from happening again after restarts.
+---
 
-## WAN and LAN on seperate physical interfaces
+### Configure systemd-resolved
 
-This is something Claude asked me to flag a constrain but I do I understand what Claude actually meant? Of course no.
-Notice that vnet0 (your WAN) and vtnet0 (your VLAN parent) look like they might be the same physical interface with different naming. In a real segmented setup you'd want WAN and LAN on separate physical interfaces.
+Edit `/etc/systemd/resolved.conf` on each VM:
 
-## Justification for the firewall rules
-VLAN 10 (App Server side)
-Rule 1 — Allow App to DB on port 5432: The application server needs to read and write data to the PostgreSQL database. Port 5432 is the standard PostgreSQL port. Only this specific port is allowed, meaning the app server cannot interact with the database in any other way.
-Rule 2 — Allow DNS to pfSense on port 53: The app server needs to resolve internal hostnames (like db.site1.internal). DNS traffic is allowed only to pfSense itself, not to any external or arbitrary destination.
-Rule 3 — Block all other VLAN 10 to VLAN 20 traffic: Any traffic from the app server to the database network that doesn't match the rules above is explicitly denied. This enforces least privilege — the app server can only do what it strictly needs to, nothing more.
+**App Server (VLAN 10):**
+```ini
+[Resolve]
+DNS=10.0.10.254
+FallbackDNS=8.8.8.8
+```
 
-VLAN 20 (Database side)
-Rule 1 — Allow DB responses to App on port 5432: The database needs to be able to send responses back to the app server. Without this return traffic rule, queries would be sent but answers would never arrive.
-Rule 2 — Block all other VLAN 20 to VLAN 10 traffic: The database has no legitimate reason to initiate connections toward the app server. Blocking this prevents a compromised database from being used to attack other parts of the network.
+**Database Server (VLAN 20):**
+```ini
+[Resolve]
+DNS=10.0.20.254
+FallbackDNS=8.8.8.8
+```
 
-## Notes for the defense
-- VLAN segmentation is enforced at pfSense level since Proxmox bridges are not VLAN-aware in this environment — this is a known infrastructure constraint, not a design flaw
-- Firewall rules between VLAN 10 and VLAN 20 directly address evaluator feedback on inter-VLAN traffic control
-- Default-deny baseline is applied on both VLAN interfaces
+Apply with:
+```bash
+sudo systemctl restart systemd-resolved
+```
+
+Verify with:
+```bash
+resolvectl status
+```
+
+> The `Current DNS Server` for the VLAN sub-interface must point to the pfSense gateway, not `8.8.8.8`.
+
+---
+
+### Important notes
+
+- Do **not** assign an IP directly on `enp6s18` — leave it without an address, just up
+- pfSense must be in `DNS=` **first** in both Netplan and `resolved.conf` for internal DNS to work
+- After applying, verify with `ip a` that the sub-interface is UP and has the correct IP
+- Verify routing with `ip route` — default gateway must point to pfSense
+
+---
+
+## 5. Firewall Rules
+
+### LAN Rules
+
+Navigate to: `Firewall > Rules > LAN`
+
+| Action | Protocol | Source | Destination | Port | Description |
+|--------|----------|--------|-------------|------|-------------|
+| Pass   | TCP/UDP  | 10.0.10.0/24 | This Firewall | 53 | Allow DNS queries to pfSense |
+| Pass   | TCP      | 10.0.10.0/24 | 10.0.20.0/24 | 5432 | Allow App to DB PostgreSQL |
+| Pass   | IPv4 *   | LAN subnets  | * | * | Default allow LAN to any |
+
+---
+
+### OPT1 Rules (VLAN 10 — SERVERS)
+
+Navigate to: `Firewall > Rules > OPT1`
+
+| Action | Protocol | Source | Destination | Port | Description |
+|--------|----------|--------|-------------|------|-------------|
+| Pass   | TCP/UDP  | 10.0.10.0/24 | This Firewall | 53 | Allow DNS to pfSense |
+| Pass   | IPv4 ICMP | OPT1 subnets | This Firewall | * | Allow ICMP to pfSense |
+| Pass   | IPv4 *   | OPT1 subnets | * | * | Allow all outbound |
+| Pass   | TCP      | 10.0.20.0/24 | 10.0.10.0/24 | 5432 | Allow DB responses to App |
+
+---
+
+### OPT2 Rules (VLAN 20 — DATABASE)
+
+Navigate to: `Firewall > Rules > OPT2`
+
+| Action | Protocol | Source | Destination | Port | Description |
+|--------|----------|--------|-------------|------|-------------|
+| Pass   | TCP/UDP  | 10.0.20.0/24 | This Firewall | 53 | Allow DNS to pfSense |
+| Pass   | TCP      | 10.0.10.0/24 | 10.0.20.0/24 | 5432 | Allow App to DB PostgreSQL |
+| Pass   | IPv4 *   | OPT2 subnets | * | * | Allow all outbound |
+| Pass   | IPv4 ICMP | OPT2 subnets | This Firewall | * | Allow ICMP to pfSense |
+
+---
+
+### OpenVPN Rules
+
+Navigate to: `Firewall > Rules > OpenVPN`
+
+| Action | Protocol | Source | Destination | Port | Description |
+|--------|----------|--------|-------------|------|-------------|
+| Pass   | TCP/UDP  | * | * | * | Allow Site2 traffic |
+
+---
+
+## 6. DHCP Server Configuration
+
+### Overview
+
+pfSense is configured as the DHCP server for each VLAN interface.  
+All existing machines use static IP assignments configured directly on the hosts — the DHCP pool is reserved for temporary or future devices.
+
+> **Note:** Kea DHCP backend is used (ISC DHCP has reached end-of-life).
+
+---
+
+### DHCP Scopes
+
+| VLAN | Interface | Network | Gateway | DNS Server | DHCP Range |
+|------|-----------|---------|---------|------------|------------|
+| VLAN 10 (SERVERS) | OPT1 | 10.0.10.0/24 | 10.0.10.254 | 10.0.10.254 | 10.0.10.100 – 10.0.10.200 |
+| VLAN 20 (DATABASE) | OPT2 | 10.0.20.0/24 | 10.0.20.254 | 10.0.20.254 | 10.0.20.100 – 10.0.20.200 |
+
+> IPs below `.100` are reserved for static host assignments.  
+> Example: S1-APP `10.0.10.1`, S1-DB `10.0.20.1`, pfSense OPT1 `10.0.10.254`, pfSense OPT2 `10.0.20.254`
+
+---
+
+### Configuration Steps
+
+1. Navigate to **Services → DHCP Server**
+2. Select OPT1, check **Enable DHCP server on this interface**
+3. Set range: `10.0.10.100` → `10.0.10.200`
+4. Set DNS Server: `10.0.10.254`
+5. Set Gateway: `10.0.10.254`
+6. Set Domain Name: `site1.internal`
+7. Save, then repeat for OPT2 with corresponding values
+
+---
+
+### Static Mappings
+
+No static DHCP mappings are configured. All hosts have their IP addresses assigned statically at the OS level via Netplan, outside of DHCP scope.
+
+---
+
+### Notes
+
+- No lease time customization applied (pfSense default: 7200s)
+- Kea DHCP backend used in place of the deprecated ISC DHCP
+- Domain Search List left empty
+
+---
+
+## 7. DNS Resolver Configuration
+
+Navigate to: `Services > DNS Resolver`
+
+### General Settings
+
+| Option | Value |
+|--------|-------|
+| Enable DNS Resolver | ✓ |
+| Network Interfaces | All |
+| Outgoing Network Interfaces | All |
+| DNSSEC | ✓ |
+| Register DHCP leases | ✓ |
+| Register DHCP static mappings | ✓ |
+| DNS Query Forwarding (Forwarding Mode) | ✗ (disabled) |
+
+> ⚠️ Forwarding Mode must remain **disabled** to allow Domain Overrides to function correctly with the VPN tunnel.
+
+---
+
+### Host Overrides
+
+Navigate to: `Services > DNS Resolver > Host Overrides`
+
+| Host | Domain | IP Address | Description |
+|------|--------|------------|-------------|
+| app | site1.internal | 10.0.10.1 | App Server |
+| db | site1.internal | 10.0.20.1 | Database Server |
+| firewall | site1.internal | 10.0.10.254 | pfSense S1-FW |
+
+---
+
+### Domain Overrides
+
+Navigate to: `Services > DNS Resolver > Domain Overrides`
+
+| Domain | IP | Description |
+|--------|----|-------------|
+| site2.internal | 172.16.0.1 | Forward Site 2 queries to S2-FW via VPN tunnel |
+
+> This pre-configures cross-site DNS resolution for when the VPN tunnel is operational.  
+> `172.16.0.1` is the VPN tunnel IP of S2-FW.
+
+---
+
+### Validation
+
+**From S1-APP:**
+```bash
+ping -c 2 app.site1.internal      # Self — DNS resolution test
+ping -c 2 db.site1.internal       # DB Server — inter-VLAN DNS test
+ping -c 2 firewall.site1.internal # pfSense — DNS resolution test
+ping -c 2 google.com              # Internet access test
+```
+
+**From S1-DB:**
+```bash
+ping -c 2 db.site1.internal       # Self — DNS resolution test
+ping -c 2 firewall.site1.internal # pfSense — DNS resolution test
+ping -c 2 google.com              # Internet access test
+```
+
+---
+
+## ✅ Validation Checklist
+
+- [ ] WAN reachable from internet
+- [ ] pfSense accessible via WebGUI
+- [ ] S1-APP can reach pfSense (`10.0.10.254`)
+- [ ] S1-DB can reach pfSense (`10.0.20.254`)
+- [ ] S1-APP can reach S1-DB on port 5432
+- [ ] Internet access works from both VLANs
+- [ ] DNS resolution works internally (`firewall.site1.internal`, `app.site1.internal`, `db.site1.internal`)
+- [ ] DHCP server active on OPT1 and OPT2
+- [ ] VPN tunnel established with Site 2
+- [ ] DNS forwarding to `site2.internal` operational via VPN
+
+---
+
+## 📌 Notes
+
+- pfSense uses `vtnetX` interfaces in Proxmox
+- VLAN segmentation is logically enforced via pfSense
+- In this environment, Proxmox bridges are not VLAN-aware
+- VLAN tagging behavior may differ in production environments
+- Forwarding Mode is disabled on S1-FW to ensure Domain Override for `site2.internal` works correctly
+- If a VM interface shows `NO-CARRIER` after config changes, a full reboot via Proxmox resolves it
