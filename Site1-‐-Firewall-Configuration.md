@@ -6,7 +6,7 @@ Configure a **pfSense firewall** on **Site 1 (internal)** to:
 
 - Segment the network using **VLANs (logical segmentation)**
 - Provide **internal DNS resolution**
-- Restrict traffic to only required services
+- Restrict traffic to only required services following **least privilege**
 - Forward DNS queries for `site2.internal` through the VPN tunnel
 - Act as **DHCP server** for each VLAN
 
@@ -146,8 +146,6 @@ Apply with:
 sudo netplan apply
 ```
 
----
-
 ### Configure systemd-resolved
 
 Edit `/etc/systemd/resolved.conf` on each VM:
@@ -178,8 +176,6 @@ resolvectl status
 
 > The `Current DNS Server` for the VLAN sub-interface must point to the pfSense gateway, not `8.8.8.8`.
 
----
-
 ### Important notes
 
 - Do **not** assign an IP directly on `enp6s18` — leave it without an address, just up
@@ -191,15 +187,49 @@ resolvectl status
 
 ## 5. Firewall Rules
 
+> ⚠️ All interfaces follow a **least privilege** model: only explicitly required traffic is allowed. A `Block all` rule is placed at the end of every interface to deny anything not matched above.
+>
+> pfSense is a **stateful firewall** — rules only need to allow the initiating direction of a connection. Return traffic is automatically permitted via the state table.
+
+### Firewall Aliases
+
+Navigate to: `Firewall > Aliases > Ports`
+
+| Name        | Type  | Ports    | Description              |
+|-------------|-------|----------|--------------------------|
+| HTTPS_HTTP  | Port  | 80, 443  | HTTP and HTTPS ports     |
+
+---
+
+### WAN Rules
+
+Navigate to: `Firewall > Rules > WAN`
+
+> The WAN interface has **no direct exposure**. The only allowed inbound traffic is the OpenVPN site-to-site tunnel. All other traffic is blocked.
+
+| # | Action | Protocol | Source        | Destination  | Port | Description                                      |
+|---|--------|----------|---------------|--------------|------|--------------------------------------------------|
+| 1 | Block  | any      | *             | *            | *    | [EMERGENCY] Kill switch — Block all WAN (disabled by default) |
+| 2 | Pass   | UDP      | 5.196.45.7    | WAN address  | 1195 | VPN — Tunnel OpenVPN site-to-site depuis S2-FW   |
+| 3 | Block  | any      | *             | *            | *    | Block — Refus de tout trafic WAN non autorisé    |
+
+> **Emergency kill switch:** Rule #1 is disabled by default. In case of incident, enable it to immediately cut all WAN traffic while keeping recovery possible via the console.
+>
+> **Temporary admin rules:** During initial setup, two `Allow all IPv4+IPv6 via pfSsh.php` rules may be present above the block rule to retain WebUI access. These must be removed once admin access via VPN tunnel is confirmed working.
+
+---
+
 ### LAN Rules
 
 Navigate to: `Firewall > Rules > LAN`
 
-| Action | Protocol | Source | Destination | Port | Description |
-|--------|----------|--------|-------------|------|-------------|
-| Pass   | TCP/UDP  | 10.0.10.0/24 | This Firewall | 53 | Allow DNS queries to pfSense |
-| Pass   | TCP      | 10.0.10.0/24 | 10.0.20.0/24 | 5432 | Allow App to DB PostgreSQL |
-| Pass   | IPv4 *   | LAN subnets  | * | * | Default allow LAN to any |
+> The LAN interface (`10.0.1.0/24`) only contains pfSense itself — no VMs are connected here. Rules are therefore minimal.
+
+| # | Action | Protocol | Source        | Destination       | Port | Description                                  |
+|---|--------|----------|---------------|-------------------|------|----------------------------------------------|
+| 1 | Pass   | TCP      | 10.0.1.0/24   | This Firewall     | 443  | Admin — Accès webUI pfSense depuis LAN       |
+| 2 | Pass   | TCP/UDP  | 10.0.1.0/24   | This Firewall     | 53   | DNS — Résolution DNS depuis LAN via pfSense  |
+| 3 | Block  | any      | *             | *                 | *    | Block — Refus de tout trafic LAN non autorisé |
 
 ---
 
@@ -207,12 +237,18 @@ Navigate to: `Firewall > Rules > LAN`
 
 Navigate to: `Firewall > Rules > OPT1`
 
-| Action | Protocol | Source | Destination | Port | Description |
-|--------|----------|--------|-------------|------|-------------|
-| Pass   | TCP/UDP  | 10.0.10.0/24 | This Firewall | 53 | Allow DNS to pfSense |
-| Pass   | IPv4 ICMP | OPT1 subnets | This Firewall | * | Allow ICMP to pfSense |
-| Pass   | IPv4 *   | OPT1 subnets | * | * | Allow all outbound |
-| Pass   | TCP      | 10.0.20.0/24 | 10.0.10.0/24 | 5432 | Allow DB responses to App |
+> This interface hosts the App Server (`10.0.10.1`). It can query the database, send logs to the monitoring stack on Site 2, and receive updates from the internet. It cannot initiate connections to anything else.
+
+| # | Action | Protocol | Source          | Destination       | Port        | Description                                          |
+|---|--------|----------|-----------------|-------------------|-------------|------------------------------------------------------|
+| 1 | Pass   | TCP/UDP  | 10.0.10.0/24    | This Firewall     | 53          | DNS — Résolution DNS App Server via pfSense          |
+| 2 | Pass   | ICMP     | 10.0.10.0/24    | This Firewall     | *           | ICMP — Ping gateway pour diagnostic                  |
+| 3 | Pass   | TCP      | 10.0.10.0/24    | 10.0.20.0/24      | 5432        | DB — App Server vers Database PostgreSQL             |
+| 4 | Pass   | TCP      | 10.0.10.0/24    | 192.168.20.0/24   | *           | Monitoring — Envoi logs App Server vers Elasticsearch S2 |
+| 5 | Pass   | TCP      | 10.0.10.0/24    | any               | HTTPS_HTTP  | HTTP/HTTPS — Mises à jour système App Server         |
+| 6 | Block  | any      | *               | *                 | *           | Block — Refus de tout trafic OPT1 non autorisé       |
+
+> **Note:** Rule #4 destination port will be refined once the Elasticsearch/Logstash listening port is confirmed on S2-MT (likely `5044` for Beats or `9200` for the API).
 
 ---
 
@@ -220,12 +256,15 @@ Navigate to: `Firewall > Rules > OPT1`
 
 Navigate to: `Firewall > Rules > OPT2`
 
-| Action | Protocol | Source | Destination | Port | Description |
-|--------|----------|--------|-------------|------|-------------|
-| Pass   | TCP/UDP  | 10.0.20.0/24 | This Firewall | 53 | Allow DNS to pfSense |
-| Pass   | TCP      | 10.0.10.0/24 | 10.0.20.0/24 | 5432 | Allow App to DB PostgreSQL |
-| Pass   | IPv4 *   | OPT2 subnets | * | * | Allow all outbound |
-| Pass   | IPv4 ICMP | OPT2 subnets | This Firewall | * | Allow ICMP to pfSense |
+> This interface hosts the Database Server (`10.0.20.1`). It is the most restricted VLAN — it only accepts inbound connections from the App Server and cannot initiate outbound connections except for DNS and system updates.
+
+| # | Action | Protocol | Source          | Destination       | Port        | Description                                      |
+|---|--------|----------|-----------------|-------------------|-------------|--------------------------------------------------|
+| 1 | Pass   | TCP      | 10.0.10.0/24    | 10.0.20.0/24      | 5432        | DB — App Server vers Database PostgreSQL         |
+| 2 | Pass   | TCP/UDP  | 10.0.20.0/24    | This Firewall     | 53          | DNS — Résolution DNS Database via pfSense        |
+| 3 | Pass   | ICMP     | 10.0.20.0/24    | This Firewall     | *           | ICMP — Ping gateway pour diagnostic              |
+| 4 | Pass   | TCP      | 10.0.20.0/24    | any               | HTTPS_HTTP  | HTTP/HTTPS — Mises à jour système Database       |
+| 5 | Block  | any      | *               | *                 | *           | Block — Refus de tout trafic OPT2 non autorisé   |
 
 ---
 
@@ -233,22 +272,34 @@ Navigate to: `Firewall > Rules > OPT2`
 
 Navigate to: `Firewall > Rules > OpenVPN`
 
-| Action | Protocol | Source | Destination | Port | Description |
-|--------|----------|--------|-------------|------|-------------|
-| Pass   | TCP/UDP  | * | * | * | Allow Site2 traffic |
+> These rules apply to all traffic arriving through the OpenVPN tunnel interfaces. They restrict what Site 2 and VPN admin clients can access on Site 1.
+
+| # | Action | Protocol | Source              | Destination       | Port | Description                                          |
+|---|--------|----------|---------------------|-------------------|------|------------------------------------------------------|
+| 1 | Pass   | TCP      | 172.16.0.0/30       | This Firewall     | 443  | Admin — Accès interface pfSense S1 depuis tunnel VPN |
+| 2 | Pass   | TCP      | 192.168.100.0/24    | This Firewall     | 443  | Admin — Accès webUI pfSense S1 depuis Admin VPN client |
+| 3 | Pass   | TCP/UDP  | 192.168.0.0/16      | 10.0.0.0/8        | *    | Inter-sites — Trafic S2 vers réseau S1 via tunnel    |
+| 4 | Block  | any      | *                   | *                 | *    | Block — Refus de tout trafic tunnel non autorisé     |
+
+> **Admin VPN access:** Rule #2 allows the administrator VPN client (`192.168.100.0/24`) to reach the pfSense S1 WebUI. This requires the S1 OpenVPN client config to include `192.168.100.0/24` in its **IPv4 Remote Networks** field so S1 knows how to route return traffic.
 
 ---
 
-## 6. DHCP Server Configuration
+## 6. OpenVPN Client Configuration (Site-to-Site)
 
-### Overview
+Navigate to: `VPN > OpenVPN > Clients`
 
-pfSense is configured as the DHCP server for each VLAN interface.  
-All existing machines use static IP assignments configured directly on the hosts — the DHCP pool is reserved for temporary or future devices.
+Edit the S2S client and ensure the following field is set:
 
-> **Note:** Kea DHCP backend is used (ISC DHCP has reached end-of-life).
+| Field                  | Value                                                                 |
+|------------------------|-----------------------------------------------------------------------|
+| IPv4 Remote Networks   | `192.168.1.0/24, 192.168.10.0/24, 192.168.20.0/24, 192.168.100.0/24` |
+
+> This tells S1-FW which networks are reachable via the tunnel, and installs the corresponding routes automatically. Without this, S1 cannot route return traffic to the Admin VPN client network (`192.168.100.0/24`).
 
 ---
+
+## 7. DHCP Server Configuration
 
 ### DHCP Scopes
 
@@ -258,9 +309,7 @@ All existing machines use static IP assignments configured directly on the hosts
 | VLAN 20 (DATABASE) | OPT2 | 10.0.20.0/24 | 10.0.20.254 | 10.0.20.254 | 10.0.20.100 – 10.0.20.200 |
 
 > IPs below `.100` are reserved for static host assignments.  
-> Example: S1-APP `10.0.10.1`, S1-DB `10.0.20.1`, pfSense OPT1 `10.0.10.254`, pfSense OPT2 `10.0.20.254`
-
----
+> S1-APP `10.0.10.1`, S1-DB `10.0.20.1`, pfSense OPT1 `10.0.10.254`, pfSense OPT2 `10.0.20.254`
 
 ### Configuration Steps
 
@@ -272,23 +321,15 @@ All existing machines use static IP assignments configured directly on the hosts
 6. Set Domain Name: `site1.internal`
 7. Save, then repeat for OPT2 with corresponding values
 
----
-
-### Static Mappings
-
-No static DHCP mappings are configured. All hosts have their IP addresses assigned statically at the OS level via Netplan, outside of DHCP scope.
-
----
-
 ### Notes
 
 - No lease time customization applied (pfSense default: 7200s)
 - Kea DHCP backend used in place of the deprecated ISC DHCP
-- Domain Search List left empty
+- All hosts use static IPs configured via Netplan — DHCP pool reserved for future use
 
 ---
 
-## 7. DNS Resolver Configuration
+## 8. DNS Resolver Configuration
 
 Navigate to: `Services > DNS Resolver`
 
@@ -306,8 +347,6 @@ Navigate to: `Services > DNS Resolver`
 
 > ⚠️ Forwarding Mode must remain **disabled** to allow Domain Overrides to function correctly with the VPN tunnel.
 
----
-
 ### Host Overrides
 
 Navigate to: `Services > DNS Resolver > Host Overrides`
@@ -318,8 +357,6 @@ Navigate to: `Services > DNS Resolver > Host Overrides`
 | db | site1.internal | 10.0.20.1 | Database Server |
 | firewall | site1.internal | 10.0.10.254 | pfSense S1-FW |
 
----
-
 ### Domain Overrides
 
 Navigate to: `Services > DNS Resolver > Domain Overrides`
@@ -328,50 +365,58 @@ Navigate to: `Services > DNS Resolver > Domain Overrides`
 |--------|----|-------------|
 | site2.internal | 172.16.0.1 | Forward Site 2 queries to S2-FW via VPN tunnel |
 
-> This pre-configures cross-site DNS resolution for when the VPN tunnel is operational.  
 > `172.16.0.1` is the VPN tunnel IP of S2-FW.
 
 ---
 
-### Validation
+## 9. Validation
+
+### Connectivity tests
 
 **From S1-APP:**
 ```bash
-ping -c 2 app.site1.internal      # Self — DNS resolution test
-ping -c 2 db.site1.internal       # DB Server — inter-VLAN DNS test
-ping -c 2 firewall.site1.internal # pfSense — DNS resolution test
-ping -c 2 google.com              # Internet access test
+ping -c 2 app.site1.internal       # Self — DNS resolution test
+ping -c 2 db.site1.internal        # DB Server — inter-VLAN DNS test
+ping -c 2 firewall.site1.internal  # pfSense — DNS resolution test
+ping -c 2 google.com               # Internet access test
 ```
 
 **From S1-DB:**
 ```bash
-ping -c 2 db.site1.internal       # Self — DNS resolution test
-ping -c 2 firewall.site1.internal # pfSense — DNS resolution test
-ping -c 2 google.com              # Internet access test
+ping -c 2 db.site1.internal        # Self — DNS resolution test
+ping -c 2 firewall.site1.internal  # pfSense — DNS resolution test
+# ping app.site1.internal should FAIL — DB cannot initiate connections to App
 ```
+
+**Expected firewall behaviour:**
+- S1-DB cannot ping S1-APP → ✅ correct, DB must not initiate connections to App
+- S1-APP can reach S1-DB on port 5432 → ✅ correct, App initiates the connection
+- S1-DB cannot ping google.com (ICMP blocked, only TCP 80/443 allowed) → ✅ correct
 
 ---
 
 ## ✅ Validation Checklist
 
-- [ ] WAN reachable from internet
-- [ ] pfSense accessible via WebGUI
-- [ ] S1-APP can reach pfSense (`10.0.10.254`)
-- [ ] S1-DB can reach pfSense (`10.0.20.254`)
+- [ ] WAN only accepts UDP 1195 from S2-FW (`5.196.45.7`)
+- [ ] pfSense WebUI accessible via VPN tunnel (`https://10.0.1.254`)
+- [ ] S1-APP can reach pfSense (`10.0.10.254`) via ICMP and DNS
+- [ ] S1-DB can reach pfSense (`10.0.20.254`) via ICMP and DNS
 - [ ] S1-APP can reach S1-DB on port 5432
-- [ ] Internet access works from both VLANs
+- [ ] S1-DB cannot initiate connections to S1-APP
+- [ ] Internet access (HTTP/HTTPS only) works from both VLANs
 - [ ] DNS resolution works internally (`firewall.site1.internal`, `app.site1.internal`, `db.site1.internal`)
-- [ ] DHCP server active on OPT1 and OPT2
-- [ ] VPN tunnel established with Site 2
 - [ ] DNS forwarding to `site2.internal` operational via VPN
+- [ ] DHCP server active on OPT1 and OPT2
+- [ ] VPN tunnel established with Site 2 (`Connected (Success)` in Status → OpenVPN)
+- [ ] Kill switch rule present on WAN (disabled by default)
 
 ---
 
 ## 📌 Notes
 
 - pfSense uses `vtnetX` interfaces in Proxmox
-- VLAN segmentation is logically enforced via pfSense
-- In this environment, Proxmox bridges are not VLAN-aware
-- VLAN tagging behavior may differ in production environments
+- VLAN segmentation is logically enforced via pfSense — Proxmox bridges are not VLAN-aware
 - Forwarding Mode is disabled on S1-FW to ensure Domain Override for `site2.internal` works correctly
+- The site-to-site VPN tunnel runs on **UDP 1195** (not the default 1194)
+- Admin VPN client access to S1 WebUI requires `192.168.100.0/24` in the OpenVPN client's IPv4 Remote Networks
 - If a VM interface shows `NO-CARRIER` after config changes, a full reboot via Proxmox resolves it
