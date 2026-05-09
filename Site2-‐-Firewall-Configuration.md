@@ -121,12 +121,6 @@ Navigate to:
 > connected to the trunk bridge (`vmbr137`) must also create VLAN
 > sub-interfaces to properly send and receive tagged frames.
 
-Since `vmbr137` operates as a trunk, all frames arriving on the VM's
-`enp6s18` interface are VLAN-tagged. Without a sub-interface, Linux
-ignores these tagged frames entirely. Creating `enp6s18.10` or
-`enp6s18.20` tells the kernel to handle only frames with the matching
-VLAN tag.
-
 ### Persistent configuration (Netplan — Ubuntu 24.04)
 
 Edit `/etc/netplan/50-cloud-init.yaml`:
@@ -178,8 +172,6 @@ sudo netplan apply
 
 ### Configure systemd-resolved
 
-Edit `/etc/systemd/resolved.conf` and set the DNS server to the pfSense interface IP:
-
 **DMZ VM (VLAN 10):**
 ```ini
 [Resolve]
@@ -199,20 +191,11 @@ Apply with:
 sudo systemctl restart systemd-resolved
 ```
 
-Verify with:
-```bash
-resolvectl status
-```
-
-> The `Current DNS Server` for the VLAN sub-interface must point to the pfSense gateway, not `8.8.8.8`.
-
 ### Important notes
 
 - Do **not** assign an IP directly on `enp6s18` — leave it without an address, just up
 - The pfSense OPT2 interface (VLAN 20) uses `192.168.20.254`, the Monitoring VM uses `192.168.20.1`
 - pfSense must be in `DNS=` **first** in both Netplan and `resolved.conf` for internal DNS to work
-- After applying, verify with `ip a` that the sub-interface is UP and has the correct IP
-- Verify routing with `ip route` — default gateway must point to pfSense
 
 ---
 
@@ -236,7 +219,7 @@ Navigate to: `Firewall > Aliases > Ports`
 
 Navigate to: `Firewall > Rules > WAN`
 
-> The WAN interface exposes only the OpenVPN endpoints. No services are directly accessible from the internet. Administrative access to pfSense is only possible via VPN.
+> The WAN interface exposes only the OpenVPN endpoints. No services are directly accessible from the internet.
 
 | # | Action | Protocol | Source        | Destination  | Port | Description                                                  |
 |---|--------|----------|---------------|--------------|------|--------------------------------------------------------------|
@@ -245,11 +228,7 @@ Navigate to: `Firewall > Rules > WAN`
 | 3 | Pass   | UDP      | any           | WAN address  | 1194 | VPN — Accès Admin VPN clients (certificat requis)            |
 | 4 | Block  | any      | *             | *            | *    | Block — Refus de tout trafic WAN non autorisé                |
 
-> **Emergency kill switch:** Rule #1 is disabled by default. In case of incident, enable it to immediately cut all WAN traffic. The bastion host in DMZ remains reachable for recovery via the Admin VPN if needed.
->
-> **Temporary admin rules:** During initial setup, HTTP (port 80) and HTTPS (port 443) rules may be present above the block rule to retain WebUI access. These must be removed once admin access via VPN is confirmed working.
->
-> **Bogon networks:** pfSense automatically blocks reserved/unassigned IP ranges via the system-level `Block bogon networks` rule — this is enabled by default and does not need to be manually added.
+> **Bogon networks:** pfSense automatically blocks reserved/unassigned IP ranges via the system-level `Block bogon networks` rule.
 
 ---
 
@@ -257,13 +236,13 @@ Navigate to: `Firewall > Rules > WAN`
 
 Navigate to: `Firewall > Rules > LAN`
 
-> The LAN interface (`192.168.1.0/24`) only contains pfSense itself. The `Anti-Lockout Rule` is automatically created by pfSense to prevent admin lockout — do not remove it.
+> The LAN interface (`192.168.1.0/24`) only contains pfSense itself. The `Anti-Lockout Rule` is automatically created by pfSense — do not remove it.
 
-| # | Action | Protocol | Source           | Destination   | Port | Description                                    |
-|---|--------|----------|------------------|---------------|------|------------------------------------------------|
-| 1 | Pass   | any      | *                | LAN address   | 443, 80 | Anti-Lockout Rule (system, cannot be removed) |
-| 2 | Pass   | TCP/UDP  | 192.168.1.0/24   | This Firewall | 53   | DNS — Résolution DNS depuis LAN S2 via pfSense |
-| 3 | Block  | any      | *                | *             | *    | Block — Refus de tout trafic LAN non autorisé  |
+| # | Action | Protocol | Source           | Destination   | Port    | Description                                    |
+|---|--------|----------|------------------|---------------|---------|------------------------------------------------|
+| 1 | Pass   | any      | *                | LAN address   | 443, 80 | Anti-Lockout Rule (system, cannot be removed)  |
+| 2 | Pass   | TCP/UDP  | 192.168.1.0/24   | This Firewall | 53      | DNS — Résolution DNS depuis LAN S2 via pfSense |
+| 3 | Block  | any      | *                | *             | *       | Block — Refus de tout trafic LAN non autorisé  |
 
 ---
 
@@ -271,16 +250,17 @@ Navigate to: `Firewall > Rules > LAN`
 
 Navigate to: `Firewall > Rules > OPT1`
 
-> This interface hosts the Bastion/Jump Server (`192.168.10.10`). It is the only entry point for external SSH access to the infrastructure. SSH sessions are fully logged and forwarded to Elasticsearch. The bastion can SSH into the Monitoring VLAN and access the internet for system updates only.
+> This interface hosts the Bastion/Jump Server (`192.168.10.10`). It is the only entry point for SSH access to the infrastructure. The bastion can SSH into the Monitoring VLAN and Site 1 VMs via the tunnel.
 
 | # | Action | Protocol | Source            | Destination       | Port        | Description                                            |
 |---|--------|----------|-------------------|-------------------|-------------|--------------------------------------------------------|
 | 1 | Pass   | TCP/UDP  | 192.168.10.0/24   | any               | 53          | DNS — Résolution DNS bastion via pfSense et externe    |
 | 2 | Pass   | TCP      | 192.168.10.0/24   | 192.168.20.0/24   | 22          | SSH — Rebond bastion vers Monitoring S2                |
-| 3 | Pass   | TCP      | 192.168.10.0/24   | any               | HTTPS_HTTP  | HTTP/HTTPS — Mises à jour système bastion              |
-| 4 | Block  | any      | *                 | *                 | *           | Block — Refus de tout trafic DMZ non autorisé          |
+| 3 | Pass   | TCP      | 192.168.10.0/24   | 10.0.0.0/8        | 22          | SSH — Bastion vers VMs Site 1 via tunnel               |
+| 4 | Pass   | TCP      | 192.168.10.0/24   | any               | HTTPS_HTTP  | HTTP/HTTPS — Mises à jour système bastion              |
+| 5 | Block  | any      | *                 | *                 | *           | Block — Refus de tout trafic DMZ non autorisé          |
 
-> **SSH logging:** SSH access on the bastion is fully logged and forwarded to Elasticsearch on S2-MT. This is enforced at the OS level on the bastion host, not at the firewall level.
+> **Rule #3:** Allows the bastion to reach Site 1 VMs via the tunnel. The bastion must have a static route `10.0.0.0/8 via 192.168.10.1` configured at the OS level for this to work.
 
 ---
 
@@ -288,7 +268,7 @@ Navigate to: `Firewall > Rules > OPT1`
 
 Navigate to: `Firewall > Rules > OPT2`
 
-> This interface hosts the Monitoring/Ops stack (`192.168.20.1`): Ansible, Terraform, Vault, Elasticsearch, Prometheus, Grafana, NetBox. It receives logs from both sites, exposes dashboards to admins via VPN, and pushes configuration to Site 1 via the tunnel.
+> This interface hosts the Monitoring/Ops stack (`192.168.20.1`): Ansible, Terraform, Vault, Elasticsearch, Prometheus, Grafana, NetBox.
 
 | # | Action | Protocol | Source            | Destination    | Port        | Description                                              |
 |---|--------|----------|-------------------|----------------|-------------|----------------------------------------------------------|
@@ -298,28 +278,29 @@ Navigate to: `Firewall > Rules > OPT2`
 | 4 | Pass   | TCP      | 192.168.20.0/24   | any            | HTTPS_HTTP  | HTTP/HTTPS — Mises à jour système et outils Monitoring   |
 | 5 | Block  | any      | *                 | *              | *           | Block — Refus de tout trafic Monitoring non autorisé     |
 
-> **Note:** Grafana, Elasticsearch and NetBox dashboards are accessible to admins via the Admin VPN client (`192.168.100.0/24`) — access is controlled at the OpenVPN rules level, not here.
-
 ---
 
 ### OpenVPN Rules
 
 Navigate to: `Firewall > Rules > OpenVPN`
 
-> These rules apply to all traffic arriving through both OpenVPN instances (Admin VPN on 1194 and site-to-site tunnel on 1195). They control what VPN clients and Site 1 can access on Site 2.
+> These rules apply to all traffic arriving through both OpenVPN instances (Admin VPN on 1194 and site-to-site tunnel on 1195).
+>
+> **Bastion access policy:** Direct SSH from VPN admin clients to internal VMs is explicitly blocked. All SSH must pass through the bastion.
+>
+> **Rule ordering is critical:** The block rule for direct SSH (#3) must appear **before** the inter-sites allow rule (#5).
 
 | # | Action | Protocol | Source              | Destination       | Port | Description                                              |
 |---|--------|----------|---------------------|-------------------|------|----------------------------------------------------------|
 | 1 | Pass   | TCP      | 192.168.100.0/24    | This Firewall     | 443  | Admin — Accès webUI pfSense S2 depuis Admin VPN client   |
 | 2 | Pass   | TCP      | 172.16.0.0/30       | This Firewall     | 443  | Admin — Accès webUI pfSense S2 depuis tunnel VPN         |
-| 3 | Pass   | TCP/UDP  | 10.0.0.0/8          | 192.168.0.0/16    | *    | Inter-sites — Trafic S1 vers réseau S2 via tunnel        |
-| 4 | Pass   | TCP      | 192.168.100.0/24    | 10.0.0.0/8        | 443  | Admin — Accès webUI pfSense S1 depuis Admin VPN client   |
-| 5 | Block  | any      | *                   | *                 | *    | Block — Refus de tout trafic tunnel non autorisé         |
+| 3 | Block  | TCP      | 192.168.100.0/24    | 192.168.20.0/24   | 22   | Block — SSH direct depuis Admin VPN vers Monitoring (passer par bastion) |
+| 4 | Pass   | TCP      | 192.168.100.0/24    | 192.168.10.0/24   | 22   | SSH — Accès admin VPN vers bastion DMZ                   |
+| 5 | Pass   | TCP/UDP  | 10.0.0.0/8          | 192.168.0.0/16    | *    | Inter-sites — Trafic S1 vers réseau S2 via tunnel        |
+| 6 | Pass   | TCP      | 192.168.100.0/24    | 10.0.0.0/8        | 443  | Admin — Accès webUI pfSense S1 depuis Admin VPN client   |
+| 7 | Block  | any      | *                   | *                 | *    | Block — Refus de tout trafic tunnel non autorisé         |
 
-> **Admin VPN client access to S1:** Rule #4 allows the administrator to reach pfSense S1 WebUI (`https://10.0.1.254`) while connected to the Admin VPN. This requires:
-> - The OpenVPN server (1194) to have `10.0.0.0/8` in its **IPv4 Local Networks** field so the route is pushed to the client
-> - The OpenVPN server (1195, S2S) to have `192.168.100.0/24` in its **IPv4 Local Networks** field so S1 learns the return route
-> - **Hybrid Outbound NAT** enabled with a rule: source `192.168.100.0/24` → destination `10.0.0.0/8` → NAT address `172.16.0.2`
+> **Admin VPN client access to S1 (rule #6):** Requires Hybrid Outbound NAT and specific OpenVPN server configuration — see section 8.
 
 ---
 
@@ -335,7 +316,7 @@ Navigate to: `VPN > OpenVPN > Servers` — edit the `UDP4/1194` instance.
 | IPv4 Tunnel Network  | `192.168.100.0/24`                                                     |
 | IPv4 Local Networks  | `192.168.1.0/24, 192.168.10.0/24, 192.168.20.0/24, 10.0.0.0/8`       |
 
-> The `IPv4 Local Networks` field pushes routes to connecting clients, telling them which networks are reachable via this VPN. `10.0.0.0/8` is included so the admin client can reach Site 1 through the S2S tunnel.
+> `10.0.0.0/8` is included so the admin client can reach Site 1 through the S2S tunnel.
 
 ### Site-to-Site VPN Server (UDP 1195)
 
@@ -346,8 +327,9 @@ Navigate to: `VPN > OpenVPN > Servers` — edit the `UDP4/1195` instance.
 | Mode                 | Peer to Peer (SSL/TLS)                                                 |
 | IPv4 Tunnel Network  | `172.16.0.0/30`                                                        |
 | IPv4 Local Networks  | `192.168.1.0/24, 192.168.10.0/24, 192.168.20.0/24, 192.168.100.0/24` |
+| IPv4 Remote Networks | `10.0.1.0/24, 10.0.10.0/24, 10.0.20.0/24`                            |
 
-> `192.168.100.0/24` must be included here so S1-FW learns the return route for Admin VPN client traffic.
+> `192.168.100.0/24` must be included in Local Networks so S1-FW learns the return route for Admin VPN client traffic.
 
 ---
 
@@ -357,18 +339,16 @@ Navigate to: `Services > DNS Resolver`
 
 ### General Settings
 
-| Option                              | Value        |
-|-------------------------------------|--------------|
-| Enable DNS Resolver                 | ✓            |
-| Network Interfaces                  | All          |
-| Outgoing Network Interfaces         | All          |
-| DNSSEC                              | ✓            |
-| Register DHCP leases                | ✓            |
-| Register DHCP static mappings       | ✓            |
-| Register OpenVPN clients            | ✓            |
-| DNS Query Forwarding (Forwarding Mode) | ✓ (enabled) |
-
-Upstream DNS servers are configured in **System → General Setup → DNS Servers** (e.g. `8.8.8.8`).
+| Option                                 | Value        |
+|----------------------------------------|--------------|
+| Enable DNS Resolver                    | ✓            |
+| Network Interfaces                     | All          |
+| Outgoing Network Interfaces            | All          |
+| DNSSEC                                 | ✓            |
+| Register DHCP leases                   | ✓            |
+| Register DHCP static mappings          | ✓            |
+| Register OpenVPN clients               | ✓            |
+| DNS Query Forwarding (Forwarding Mode) | ✓ (enabled)  |
 
 ---
 
@@ -393,18 +373,6 @@ Navigate to: `Services > DNS Resolver > Host Overrides`
 | VLAN 10 (DMZ) | vtnet1.10 | 192.168.10.0/24 | 192.168.10.1 | 192.168.10.100 – 192.168.10.200 |
 | VLAN 20 (Monitoring) | vtnet1.20 | 192.168.20.0/24 | 192.168.20.254 | 192.168.20.100 – 192.168.20.200 |
 
-> IPs below `.100` are reserved for static host assignments.  
-> Bastion `192.168.10.10`, Monitoring VM `192.168.20.1`, pfSense OPT2 `192.168.20.254`
-
-### Configuration Steps
-
-1. Navigate to **Services → DHCP Server**
-2. Select the target VLAN interface (OPT1 or OPT2)
-3. Check **Enable DHCP server on this interface**
-4. Set the range: `192.168.x.100` → `192.168.x.200`
-5. Set **DNS Server** to the pfSense interface IP (gateway)
-6. Save and repeat for each VLAN
-
 ### Notes
 
 - No lease time customization applied (pfSense default: 7200s)
@@ -416,8 +384,8 @@ Navigate to: `Services > DNS Resolver > Host Overrides`
 ## 12. Security Best Practices
 
 - WebConfigurator is **only accessible via Admin VPN** — never directly from WAN
-- All SSH access to the infrastructure passes through the bastion host
-- SSH sessions on the bastion are fully logged and forwarded to Elasticsearch
+- All SSH access to the infrastructure passes through the bastion host (`192.168.10.10`)
+- Direct SSH from VPN admin clients to internal VMs is blocked at the firewall level
 - Least privilege is enforced between all VLANs — no `any → any` rules
 - Emergency kill switch rule on WAN is ready to activate in case of incident
 
@@ -430,29 +398,23 @@ Navigate to: `Services > DNS Resolver > Host Overrides`
 **From the Bastion VM (VLAN 10):**
 ```bash
 ping -c 2 firewall.site2.internal  # pfSense — DNS resolution test
-ping -c 2 bastion.site2.internal   # self — loopback DNS test
 ping -c 2 google.com               # Internet access test
-# ping ops.site2.internal should FAIL (ICMP) — firewall blocks DMZ → Monitoring except SSH
-```
-
-**From the Monitoring VM (VLAN 20):**
-```bash
-ping -c 2 firewall.site2.internal  # pfSense — DNS resolution test
-ping -c 2 ops.site2.internal       # self — loopback DNS test
-ping -c 2 google.com               # Internet access test
-# ping bastion.site2.internal should FAIL — Monitoring cannot initiate connections to DMZ
+ssh s1-app                         # SSH to Site 1 App Server via tunnel
+ssh s1-db                          # SSH to Site 1 DB Server via tunnel
+ssh s2-mt                          # SSH to Monitoring VM
 ```
 
 **From admin PC (connected to Admin VPN):**
 ```bash
-# Access pfSense S2 WebUI
-curl -k https://192.168.100.1
+# Direct SSH to internal VMs — must be blocked
+ssh -o ProxyJump=none administrator@192.168.20.1  # should be blocked
+ssh -o ProxyJump=none administrator@10.0.10.1     # should timeout
 
-# Access pfSense S1 WebUI via tunnel
-curl -k https://10.0.1.254
+# SSH via bastion — must work
+ssh bastion-lucas   # connect to bastion
+ssh s1-app          # from bastion
+ssh s2-mt           # from bastion
 ```
-
-> 0% packet loss on inter-VLAN pings is not expected — firewall rules enforce zone separation. DNS resolution succeeding (name resolves to correct IP) is the validation criterion.
 
 ---
 
@@ -463,11 +425,14 @@ curl -k https://10.0.1.254
 - [ ] pfSense S1 WebUI accessible via Admin VPN (`https://10.0.1.254`)
 - [ ] Bastion can reach pfSense (`192.168.10.1`) via ICMP and DNS
 - [ ] Bastion can SSH into Monitoring VM (`192.168.20.1`)
+- [ ] Bastion can SSH into Site 1 VMs via tunnel (`ssh s1-app`, `ssh s1-db`)
 - [ ] Monitoring cannot initiate connections to DMZ
 - [ ] Internet access (HTTP/HTTPS only) works from both VLANs
 - [ ] DNS resolution works internally (`firewall.site2.internal`, `bastion.site2.internal`, `ops.site2.internal`)
 - [ ] Site-to-site VPN tunnel `Connected (Success)` in Status → OpenVPN
 - [ ] Kill switch rule present on WAN (disabled by default)
+- [ ] Direct SSH from VPN Admin to Monitoring VM blocked ✅
+- [ ] SSH from Admin VPN to bastion allowed ✅
 - [ ] Ansible/Terraform on Monitoring VM can reach Site 1 via SSH over tunnel
 
 ---
@@ -477,5 +442,6 @@ curl -k https://10.0.1.254
 - pfSense uses `vtnetX` interfaces in Proxmox
 - VLAN segmentation is logically enforced via pfSense — Proxmox bridges are not VLAN-aware
 - The site-to-site VPN tunnel runs on **UDP 1195**, Admin VPN clients connect on **UDP 1194**
-- Admin access to pfSense S1 from the Admin VPN requires Hybrid Outbound NAT on S2 — see OpenVPN section
+- The bastion requires a static route `10.0.0.0/8 via 192.168.10.1` at the OS level to reach Site 1
+- Admin access to pfSense S1 from the Admin VPN requires Hybrid Outbound NAT on S2
 - If a VM interface shows `NO-CARRIER` after config changes, a full reboot via Proxmox resolves it
