@@ -214,8 +214,6 @@ Navigate to: `Firewall > Rules > WAN`
 | 3 | Block  | any      | *             | *            | *    | Block — Refus de tout trafic WAN non autorisé    |
 
 > **Emergency kill switch:** Rule #1 is disabled by default. In case of incident, enable it to immediately cut all WAN traffic while keeping recovery possible via the console.
->
-> **Temporary admin rules:** During initial setup, two `Allow all IPv4+IPv6 via pfSsh.php` rules may be present above the block rule to retain WebUI access. These must be removed once admin access via VPN tunnel is confirmed working.
 
 ---
 
@@ -272,16 +270,23 @@ Navigate to: `Firewall > Rules > OPT2`
 
 Navigate to: `Firewall > Rules > OpenVPN`
 
-> These rules apply to all traffic arriving through the OpenVPN tunnel interfaces. They restrict what Site 2 and VPN admin clients can access on Site 1.
+> These rules apply to all traffic arriving through the OpenVPN tunnel interfaces. They restrict what Site 2, VPN admin clients, and the bastion can access on Site 1.
+>
+> **Bastion access policy:** SSH to internal VMs is only allowed from the bastion host (`192.168.10.10`). Direct SSH from VPN admin clients is explicitly blocked.
+>
+> **Rule ordering is critical:** Block rules for direct SSH (#3, #4) must appear **before** the inter-sites allow rule (#6).
 
-| # | Action | Protocol | Source              | Destination       | Port | Description                                          |
-|---|--------|----------|---------------------|-------------------|------|------------------------------------------------------|
-| 1 | Pass   | TCP      | 172.16.0.0/30       | This Firewall     | 443  | Admin — Accès interface pfSense S1 depuis tunnel VPN |
-| 2 | Pass   | TCP      | 192.168.100.0/24    | This Firewall     | 443  | Admin — Accès webUI pfSense S1 depuis Admin VPN client |
-| 3 | Pass   | TCP/UDP  | 192.168.0.0/16      | 10.0.0.0/8        | *    | Inter-sites — Trafic S2 vers réseau S1 via tunnel    |
-| 4 | Block  | any      | *                   | *                 | *    | Block — Refus de tout trafic tunnel non autorisé     |
+| # | Action | Protocol | Source              | Destination       | Port | Description                                                          |
+|---|--------|----------|---------------------|-------------------|------|----------------------------------------------------------------------|
+| 1 | Pass   | TCP      | 172.16.0.0/30       | This Firewall     | 443  | Admin — Accès interface pfSense S1 depuis tunnel VPN                 |
+| 2 | Pass   | TCP      | 192.168.100.0/24    | This Firewall     | 443  | Admin — Accès webUI pfSense S1 depuis Admin VPN client               |
+| 3 | Block  | TCP      | 192.168.100.0/24    | 10.0.10.0/24      | 22   | Block — SSH direct depuis Admin VPN vers S1-APP (passer par bastion) |
+| 4 | Block  | TCP      | 192.168.100.0/24    | 10.0.20.0/24      | 22   | Block — SSH direct depuis Admin VPN vers S1-DB (passer par bastion)  |
+| 5 | Pass   | TCP      | 192.168.10.10/32    | 10.0.0.0/8        | 22   | SSH — Bastion S2-JS vers VMs Site 1                                  |
+| 6 | Pass   | TCP/UDP  | 192.168.0.0/16      | 10.0.0.0/8        | *    | Inter-sites — Trafic S2 vers réseau S1 via tunnel                    |
+| 7 | Block  | any      | *                   | *                 | *    | Block — Refus de tout trafic tunnel non autorisé                     |
 
-> **Admin VPN access:** Rule #2 allows the administrator VPN client (`192.168.100.0/24`) to reach the pfSense S1 WebUI. This requires the S1 OpenVPN client config to include `192.168.100.0/24` in its **IPv4 Remote Networks** field so S1 knows how to route return traffic.
+> **Bastion SSH access (rule #5):** The bastion routes SSH traffic via `10.0.0.0/8` through the VPN tunnel. This requires a static route on the bastion: `10.0.0.0/8 via 192.168.10.1`.
 
 ---
 
@@ -295,7 +300,7 @@ Edit the S2S client and ensure the following field is set:
 |------------------------|-----------------------------------------------------------------------|
 | IPv4 Remote Networks   | `192.168.1.0/24, 192.168.10.0/24, 192.168.20.0/24, 192.168.100.0/24` |
 
-> This tells S1-FW which networks are reachable via the tunnel, and installs the corresponding routes automatically. Without this, S1 cannot route return traffic to the Admin VPN client network (`192.168.100.0/24`).
+> This tells S1-FW which networks are reachable via the tunnel. Without `192.168.10.0/24`, S1 cannot route return traffic to the bastion after an SSH connection.
 
 ---
 
@@ -365,8 +370,6 @@ Navigate to: `Services > DNS Resolver > Domain Overrides`
 |--------|----|-------------|
 | site2.internal | 172.16.0.1 | Forward Site 2 queries to S2-FW via VPN tunnel |
 
-> `172.16.0.1` is the VPN tunnel IP of S2-FW.
-
 ---
 
 ## 9. Validation
@@ -388,10 +391,17 @@ ping -c 2 firewall.site1.internal  # pfSense — DNS resolution test
 # ping app.site1.internal should FAIL — DB cannot initiate connections to App
 ```
 
-**Expected firewall behaviour:**
-- S1-DB cannot ping S1-APP → ✅ correct, DB must not initiate connections to App
-- S1-APP can reach S1-DB on port 5432 → ✅ correct, App initiates the connection
-- S1-DB cannot ping google.com (ICMP blocked, only TCP 80/443 allowed) → ✅ correct
+**From admin PC (connected to Admin VPN):**
+```bash
+# Direct SSH — must be blocked
+ssh -o ProxyJump=none administrator@10.0.10.1  # should timeout
+ssh -o ProxyJump=none administrator@10.0.20.1  # should timeout
+
+# Via bastion — must work
+ssh bastion-lucas   # connect to bastion
+ssh s1-app          # from bastion
+ssh s1-db           # from bastion
+```
 
 ---
 
@@ -409,6 +419,10 @@ ping -c 2 firewall.site1.internal  # pfSense — DNS resolution test
 - [ ] DHCP server active on OPT1 and OPT2
 - [ ] VPN tunnel established with Site 2 (`Connected (Success)` in Status → OpenVPN)
 - [ ] Kill switch rule present on WAN (disabled by default)
+- [ ] Direct SSH from VPN Admin to S1-APP blocked ✅
+- [ ] Direct SSH from VPN Admin to S1-DB blocked ✅
+- [ ] SSH from bastion (`192.168.10.10`) to S1-APP allowed ✅
+- [ ] SSH from bastion (`192.168.10.10`) to S1-DB allowed ✅
 
 ---
 
@@ -418,5 +432,6 @@ ping -c 2 firewall.site1.internal  # pfSense — DNS resolution test
 - VLAN segmentation is logically enforced via pfSense — Proxmox bridges are not VLAN-aware
 - Forwarding Mode is disabled on S1-FW to ensure Domain Override for `site2.internal` works correctly
 - The site-to-site VPN tunnel runs on **UDP 1195** (not the default 1194)
-- Admin VPN client access to S1 WebUI requires `192.168.100.0/24` in the OpenVPN client's IPv4 Remote Networks
+- All SSH administrative access to Site 1 VMs must pass through the bastion host (`192.168.10.10`)
+- The bastion requires a static route `10.0.0.0/8 via 192.168.10.1` to reach Site 1 through the tunnel
 - If a VM interface shows `NO-CARRIER` after config changes, a full reboot via Proxmox resolves it
