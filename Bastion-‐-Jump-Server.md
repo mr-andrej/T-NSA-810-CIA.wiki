@@ -337,7 +337,7 @@ Key security principles applied to the bastion:
 - Only modern cryptographic algorithms allowed
 - Idle sessions automatically disconnected after 10 minutes
 - All connections and authentication attempts logged via `LogLevel VERBOSE`
-- Logs forwarded to S2-MT every 5 minutes for centralized auditing
+- Logs forwarded to S2-MT every 1 minute for centralized auditing
 - Log forwarding uses a dedicated restricted user (`bastion-logs`) with no sudo rights
 - Configuration fully reproducible from the GitOps repository via Ansible
 
