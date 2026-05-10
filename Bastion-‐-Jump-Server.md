@@ -43,10 +43,10 @@ You need two things before you can connect:
 
 Import your VPN certificate into your OpenVPN client and connect to:
 
-| Field    | Value           |
-|----------|-----------------|
-| Server   | `5.196.45.7`    |
-| Port     | `1194 / UDP`    |
+| Field    | Value               |
+|----------|---------------------|
+| Server   | `5.196.45.7`        |
+| Port     | `1194 / UDP`        |
 | Protocol | SSL/TLS + User Auth |
 
 Once connected, you will receive an IP address in the `192.168.100.0/24` range (e.g. `192.168.100.2`).
@@ -72,6 +72,8 @@ ssh bastion
 ```
 
 The bastion is only reachable from the VPN network (`192.168.100.0/24`). Direct connections from the internet are not possible.
+
+> **Note:** Sessions inactive for more than 10 minutes are automatically disconnected by the SSH daemon.
 
 ---
 
@@ -175,18 +177,54 @@ The bastion is not a workstation and not a general-purpose server.
 
 ## SSH Hardening
 
-The bastion SSH daemon is configured with the following security settings:
+The bastion SSH daemon is configured with the following security settings, managed by Ansible and validated with `ssh-audit`.
 
-| Setting                | Value  | Reason                                              |
-|------------------------|--------|-----------------------------------------------------|
-| `PermitRootLogin`      | `no`   | Root login is never allowed                         |
-| `PasswordAuthentication` | `no` | Only SSH key authentication is accepted             |
-| `PubkeyAuthentication` | `yes`  | Required — each user must have a registered key     |
-| `AllowUsers`           | explicit list | Only declared users can connect               |
-| `MaxAuthTries`         | `3`    | Limits brute-force attempts                         |
-| `X11Forwarding`        | `no`   | No graphical forwarding                             |
-| `AllowTcpForwarding`   | `yes`  | Required for ProxyJump to work                      |
-| `LogLevel`             | `VERBOSE` | All connections are fully logged                 |
+### Authentication & Access Control
+
+| Setting                  | Value         | Reason                                                   |
+|--------------------------|---------------|----------------------------------------------------------|
+| `PermitRootLogin`        | `no`          | Root login is never allowed                              |
+| `PasswordAuthentication` | `no`          | Only SSH key authentication is accepted                  |
+| `PubkeyAuthentication`   | `yes`         | Required — each user must have a registered key          |
+| `AllowUsers`             | explicit list | Only declared users can connect — all others are denied  |
+| `MaxAuthTries`           | `3`           | Limits brute-force attempts before disconnection         |
+| `LoginGraceTime`         | `30`          | Connection attempt must complete within 30 seconds       |
+| `PerSourceMaxStartups`   | `1`           | Max 1 pending connection per source IP — protects against DHEat DoS (CVE-2002-20001) |
+
+### Encryption Algorithms
+
+Only modern, audited algorithms are allowed. Weak or deprecated algorithms are explicitly excluded.
+
+| Type              | Allowed algorithms                                                                 |
+|-------------------|------------------------------------------------------------------------------------|
+| Key Exchange      | `curve25519-sha256`, `curve25519-sha256@libssh.org`, `diffie-hellman-group16-sha512`, `diffie-hellman-group18-sha512` |
+| Ciphers           | `chacha20-poly1305@openssh.com`, `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com` |
+| MACs              | `hmac-sha2-512-etm@openssh.com`, `hmac-sha2-256-etm@openssh.com`                  |
+| Host Key Algorithms | `ssh-ed25519`, `rsa-sha2-512`, `rsa-sha2-256`                                   |
+
+The weak ECDSA host key (`ecdsa-sha2-nistp256`) is explicitly removed — it uses elliptic curves suspected of NSA backdooring.
+
+### Session Management
+
+| Setting              | Value | Reason                                                        |
+|----------------------|-------|---------------------------------------------------------------|
+| `ClientAliveInterval`| `300` | Server checks for client activity every 5 minutes            |
+| `ClientAliveCountMax`| `2`   | After 2 missed checks (10 minutes total), session is closed  |
+| `X11Forwarding`      | `no`  | No graphical forwarding — not needed on a bastion            |
+| `AllowTcpForwarding` | `yes` | Required for ProxyJump to work                               |
+| `LogLevel`           | `VERBOSE` | All connections and authentication attempts are fully logged |
+
+### SSH Audit Results
+
+The configuration is validated with `ssh-audit`. To run the audit:
+
+```bash
+ssh-audit --skip-rate-test 192.168.10.10
+```
+
+Current status: **no `[fail]`, no `[warn]`** — all active algorithms are rated `[info]` (safe).
+
+> The `--skip-rate-test` flag is used because `PerSourceMaxStartups 1` intentionally causes the rate test to fail as a false positive — it is working as designed.
 
 This configuration is managed by Ansible and stored in the GitOps repository. Manual changes to `/etc/ssh/sshd_config` will be overwritten on the next playbook run.
 
@@ -194,14 +232,14 @@ This configuration is managed by Ansible and stored in the GitOps repository. Ma
 
 ## Network Access Summary
 
-| From                        | To                      | Port | Allowed |
-|-----------------------------|-------------------------|------|---------|
-| Admin VPN (`192.168.100.x`) | Bastion (`192.168.10.10`) | 22  | ✅ Yes  |
-| Internet (WAN)              | Bastion                 | any  | ❌ No   |
-| Bastion                     | S1-APP (`10.0.10.1`)    | 22   | ✅ Yes  |
-| Bastion                     | S1-DB (`10.0.20.1`)     | 22   | ✅ Yes  |
-| Bastion                     | S2-MT (`192.168.20.1`)  | 22   | ✅ Yes  |
-| Admin VPN                   | S1-APP / S1-DB / S2-MT  | 22   | ❌ No — must go through bastion |
+| From                        | To                        | Port | Allowed                              |
+|-----------------------------|---------------------------|------|--------------------------------------|
+| Admin VPN (`192.168.100.x`) | Bastion (`192.168.10.10`) | 22   | ✅ Yes                               |
+| Internet (WAN)              | Bastion                   | any  | ❌ No                                |
+| Bastion                     | S1-APP (`10.0.10.1`)      | 22   | ✅ Yes                               |
+| Bastion                     | S1-DB (`10.0.20.1`)       | 22   | ✅ Yes                               |
+| Bastion                     | S2-MT (`192.168.20.1`)    | 22   | ✅ Yes                               |
+| Admin VPN                   | S1-APP / S1-DB / S2-MT    | 22   | ❌ No — must go through bastion      |
 
 ---
 
@@ -210,10 +248,12 @@ This configuration is managed by Ansible and stored in the GitOps repository. Ma
 Key security principles applied to the bastion:
 - No direct access to internal systems from the WAN
 - Centralized and auditable administrative entry point
-- SSH key authentication only — no passwords
+- SSH key authentication only — no passwords, ever
 - Per-user accounts with granular access to target VMs
-- Minimal installed surface
-- All connections logged via `LogLevel VERBOSE`
+- Only modern cryptographic algorithms allowed
+- Idle sessions automatically disconnected after 10 minutes
+- All connections and authentication attempts logged via `LogLevel VERBOSE`
+- Configuration fully reproducible from the GitOps repository via Ansible
 
 ---
 
