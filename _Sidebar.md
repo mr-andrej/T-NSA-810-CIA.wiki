@@ -35,5 +35,6 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 - [[Site1 ‐ Firewall Configuration]]
 - [[Site1 ‐ OpenVPN Site 1 Client Setup]]
 - [[Inter‐Site Routing via OpenVPN (Site 1 ↔ Site 2)]]
+- [[Inter‐Site DNS Forwarding]]
 
 <br/>
