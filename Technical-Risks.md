@@ -51,7 +51,7 @@ Exceeding the hard limit of 3 VMs per Proxmox site would violate project require
 
 **Mitigation Strategy:**
 - Maintain a strict VM allocation plan documented in the Wiki
-- Consolidate services where architecturally sound (e.g., NetBox + Elasticsearch on same VM)
+- Consolidate services where architecturally sound (e.g., NetBox + JUNKyard on same VM)
 - Review VM count before deploying each new component
 - Use containers (LXC) within VMs if additional isolation is needed without increasing VM count
 - Document VM allocation in infrastructure diagram and architecture sections
@@ -89,7 +89,7 @@ Limited physical resources (CPU, RAM, storage) on Proxmox hosts could prevent de
 
 **Fallback:**
 - Reduce resource allocation for non-critical services
-- Disable resource-intensive features (e.g., advanced Elasticsearch analytics)
+- JUNKyard is lightweight (~95MB RAM) and should not be a bottleneck; disable resource-intensive features in other services first
 - Prioritize core functionality over monitoring/observability if resources are severely constrained
 
 ---
@@ -164,11 +164,11 @@ Overlapping IP address spaces between sites or with future sites would break rou
 **Risk Level:** Critical
 
 **Description:**  
-VPN tunnel failure between Site 1 and Site 2 would sever all inter-site connectivity, preventing administration, monitoring, and access to internal services.
+VPN tunnel failure between Site 1 and Site 2 would sever all inter-site connectivity, preventing administration, monitoring, and access to internal services. This also directly breaks log forwarding from S1-APP, S1-DB, and S1-FW to the JUNKyard server on S2-MT.
 
 **Impact:**
 - Complete loss of administrative access to Site 1
-- Monitoring and logging failures
+- Monitoring and logging failures — S1 VMs cannot forward logs to S2-MT
 - Service unavailability for internal applications
 - Emergency cut-off may be impossible to reverse remotely
 
@@ -178,7 +178,7 @@ VPN tunnel failure between Site 1 and Site 2 would sever all inter-site connecti
 - Document VPN troubleshooting procedures thoroughly
 - Maintain out-of-band access to Site 1 (e.g., local console access)
 - Test VPN failover and recovery procedures during deployment
-- Log VPN status and tunnel metrics to observability stack
+- Log VPN status and tunnel metrics to JUNKyard
 
 **Fallback:**
 - Establish emergency local console access procedures for Site 1
@@ -201,7 +201,7 @@ Loss or expiration of VPN certificates would prevent VPN establishment and break
 **Impact:**
 - VPN tunnel failure
 - Loss of administrative access
-- Service outages
+- Service outages including log forwarding from Site 1
 - Emergency recovery required
 
 **Mitigation Strategy:**
@@ -245,6 +245,7 @@ Incorrect DNS forwarding configuration could prevent internal name resolution ac
 - Maintain `/etc/hosts` files on critical VMs as backup
 - Document IP addresses for all services in Wiki
 - Use IP-based connectivity where DNS fails
+- JUNKyard uses IP-based hostmap as fallback for pfSense sources, so logging is not DNS-dependent
 
 ---
 
@@ -258,22 +259,24 @@ Incorrect DNS forwarding configuration could prevent internal name resolution ac
 **Risk Level:** Critical
 
 **Description:**  
-Incorrect pfSense firewall rules could expose internal services to the WAN, create unauthorized lateral movement paths, or block legitimate administrative access.
+Incorrect pfSense firewall rules could expose internal services to the WAN, create unauthorized lateral movement paths, or block legitimate administrative access. This also directly affects log forwarding, as inter-VLAN and inter-site syslog traffic requires specific allow rules on both pfSense instances.
 
 **Impact:**
 - Unauthorized access to internal services
 - Data breach or service compromise
 - Compliance violations
 - Complete loss of administrative access (if rules block bastion)
+- Log forwarding silently broken without obvious error
 
 **Mitigation Strategy:**
 - Implement deny-by-default rule philosophy
-- Document all firewall rules with justification in Wiki
+- Document all firewall rules with justification in Wiki (see JUNKyard wiki for required syslog rules)
 - Test each rule individually during deployment
 - Peer-review firewall configurations before deployment
 - Maintain firewall rule version control in Git
 - Test emergency cut-off and recovery procedures
 - Use pfSense GUI rule ordering to ensure explicit denies at end
+- Validate log forwarding after any firewall change with `nc -zv 192.168.20.1 5514`
 
 **Fallback:**
 - Maintain console access to pfSense for emergency rule changes
@@ -334,9 +337,9 @@ Compromise of the bastion host would provide attackers with a controlled entry p
 - Harden bastion host (minimal packages, regular updates)
 - Enforce SSH key-based authentication only
 - Implement comprehensive logging of all bastion activity
-- Forward bastion logs to Elasticsearch immediately
+- Forward bastion logs to JUNKyard immediately
 - Restrict bastion outbound access to only required targets
-- Monitor bastion for suspicious activity (failed auth, unusual commands)
+- Monitor bastion for suspicious activity (failed auth, unusual commands) via JUNKyard dashboard
 - Consider MFA for bastion access (bonus enhancement)
 - Regular security audits of bastion configuration
 
@@ -442,36 +445,39 @@ NetBox service failure would prevent IPAM access and could block deployment acti
 
 ## Observability and Monitoring Risks
 
-### R-014: Elasticsearch Resource Exhaustion
+### R-014: JUNKyard Resource Exhaustion or Database Corruption
 
 **Category:** Observability  
-**Likelihood:** High  
+**Likelihood:** Low  
 **Impact:** Medium  
-**Risk Level:** High
+**Risk Level:** Low-Med
 
 **Description:**  
-Elasticsearch is resource-intensive and could consume excessive CPU, RAM, or disk space, especially with high log volumes or long retention periods.
+JUNKyard stores logs in a SQLite database on S2-MT. Excessive log volume, long retention periods, or disk exhaustion could degrade performance or corrupt the database, causing loss of recent logs and monitoring unavailability.
 
 **Impact:**
-- VM performance degradation
-- Elasticsearch service crashes
-- Loss of recent logs
+- Loss of recent logs and audit trail
+- JUNKyard service degradation or crash
 - Monitoring unavailability
+- Disk exhaustion on S2-MT affecting other services
 
 **Mitigation Strategy:**
-- Configure appropriate log retention policies (e.g., 7-30 days)
-- Implement log filtering to reduce ingestion volume
-- Monitor Elasticsearch resource usage proactively
-- Set storage quotas for Elasticsearch indices
-- Use index lifecycle management (ILM)
-- Allocate sufficient resources to monitoring VM
-- Test log volume under realistic conditions
+- Configure appropriate log retention (currently set to 30 days — reduce if disk becomes an issue)
+- Monitor S2-MT disk usage proactively: `df -h /var/lib/junkyard`
+- JUNKyard uses SQLite WAL mode for safer concurrent writes
+- Periodically verify database integrity: `sqlite3 /var/lib/junkyard/logs.db "PRAGMA integrity_check;"`
+- Reduce noisy log sources (e.g., pfSense firewall block events) if volume becomes excessive
 
 **Fallback:**
-- Reduce log retention to minimum (e.g., 7 days)
-- Disable non-critical log sources
-- Accept reduced observability if resources are constrained
-- Use local log files on VMs as backup
+- Reduce retention to minimum (e.g., 7 days) to free disk space
+- Rebuild database from scratch if corrupted (local VM logs preserved as backup):
+  ```bash
+  sudo systemctl stop junkyard.service
+  sudo cp /var/lib/junkyard/logs.db /var/lib/junkyard/logs.db.bak
+  sudo rm /var/lib/junkyard/logs.db
+  sudo systemctl start junkyard.service
+  ```
+- Accept temporary gaps in central logging during recovery
 
 ---
 
@@ -483,7 +489,7 @@ Elasticsearch is resource-intensive and could consume excessive CPU, RAM, or dis
 **Risk Level:** Medium
 
 **Description:**  
-Failure of log forwarding mechanisms (e.g., rsyslog, Filebeat) would prevent centralized logging and break observability.
+Failure of log forwarding mechanisms (rsyslog on Linux VMs, pfSense remote syslog) would prevent centralized logging and break observability. This can be caused by firewall rule changes, VPN issues, or rsyslog misconfiguration.
 
 **Impact:**
 - Loss of centralized audit trail
@@ -492,16 +498,16 @@ Failure of log forwarding mechanisms (e.g., rsyslog, Filebeat) would prevent cen
 - Non-compliance with monitoring requirements
 
 **Mitigation Strategy:**
-- Implement health checks for log forwarding agents
-- Monitor log ingestion rates in Elasticsearch
-- Configure alerts for missing logs from critical sources
-- Test log forwarding during deployment
-- Document log forwarding troubleshooting procedures
+- Monitor log ingestion rates via JUNKyard web UI (`http://192.168.20.1:8080`)
+- Verify connections are ESTABLISHED on source VMs: `sudo netstat -tn | grep 5514`
+- After any pfSense firewall change, validate connectivity: `nc -zv 192.168.20.1 5514`
+- Keep rsyslog config minimal and version-controlled (`/etc/rsyslog.d/99-junkyard.conf`)
+- Document log forwarding troubleshooting procedures in JUNKyard wiki
 - Maintain local logs on VMs as backup (with rotation)
 
 **Fallback:**
-- Manually review local logs on VMs if central logging fails
-- Restart log forwarding agents as first troubleshooting step
+- Manually review local logs on VMs if central logging fails: `journalctl -f`
+- Restart rsyslog as first troubleshooting step: `sudo systemctl restart rsyslog`
 - Accept temporary gaps in central logging during recovery
 
 ---
@@ -617,7 +623,7 @@ Managing secrets (VPN keys, SSH keys, API tokens, passwords) without a proper va
 **Mitigation Strategy:**
 - Never commit plaintext credentials to Git
 - Use `.gitignore` for all credential files
-- Deploy credential vault (HashiCorp Vault or encrypted password manager) in EPIC 15
+- Deploy credential vault (HashiCorp Vault or encrypted password manager)
 - Use temporary secrets during early phases with documented rotation plan
 - Implement pre-commit hooks to detect accidental credential commits
 - Document credential management procedures clearly
@@ -724,17 +730,16 @@ Failure to identify and escalate technical blockers early could result in last-m
 
 ## Risk Classification by Level
 
-### 🔴 Critical Risks (High - Immediate Attention Required)
+### 🔴 Critical Risks (Immediate Attention Required)
 - R-005: Site-to-Site VPN Tunnel Failure
 - R-008: pfSense Misconfiguration Leading to Exposure
 - R-020: Inadequate Documentation
 
-### 🟠 High Priority Risks (Med-High - Requires Active Mitigation)
+### 🟠 High Priority Risks (Requires Active Mitigation)
 - R-001: Proxmox 3-VM Constraint Violation
 - R-002: Proxmox Hardware Resource Exhaustion
 - R-004: IP Address Space Collision
 - R-010: Bastion Host Compromise
-- R-014: Elasticsearch Resource Exhaustion
 - R-019: Credential Management Complexity
 - R-021: Scope Creep and Bonus Feature Distraction
 - R-022: Technical Blocker Not Escalated
@@ -752,13 +757,12 @@ Failure to identify and escalate technical blockers early could result in last-m
 
 ### 🟢 Low Priority Risks (Awareness Only)
 - R-013: NetBox Service Unavailability
+- R-014: JUNKyard Resource Exhaustion or Database Corruption
 - R-017: Hub-and-Spoke VPN Performance Bottleneck
 
-
+---
 
 ## Summary of Critical and High Risks
-
-The following risks require immediate attention and active mitigation:
 
 | Risk ID | Risk Name | Level | Primary Mitigation |
 |---------|-----------|-------|-------------------|
@@ -767,8 +771,7 @@ The following risks require immediate attention and active mitigation:
 | R-004 | IP Address Space Collision | High | Centralized IPAM from project start |
 | R-005 | Site-to-Site VPN Tunnel Failure | **Critical** | VPN health monitoring + out-of-band access |
 | R-008 | pfSense Misconfiguration | **Critical** | Deny-by-default rules + thorough testing |
-| R-010 | Bastion Host Compromise | High | Hardening + comprehensive logging |
-| R-014 | Elasticsearch Resource Exhaustion | High | Log retention policies + resource monitoring |
+| R-010 | Bastion Host Compromise | High | Hardening + comprehensive logging via JUNKyard |
 | R-019 | Credential Management Complexity | High | Never commit plaintext + vault deployment |
 | R-020 | Inadequate Documentation | **Critical** | Continuous documentation + peer review |
 | R-021 | Scope Creep and Bonus Features | High | Strict prioritization of core requirements |
