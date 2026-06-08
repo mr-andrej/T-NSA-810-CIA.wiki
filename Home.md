@@ -12,7 +12,7 @@ The primary objectives are:
 * Implement firewalls (pfSense) on both sides, including an emergency cut-off (kill switch) capability that allows for recovery.
 * Set up a bastion host for secure external access to the remote site.
 * Automate IP management with an IPAM tool (NetBox) and ensure it remains up-to-date.
-* Centralize logs and implement observability using Elasticsearch for monitoring and analysis.
+* Centralize logs and implement observability using JUNKyard for monitoring and analysis.
 * Publish a website accessible only from the internal network.
 * Create an architectural baseline that supports the addition of more sites over time.
 
@@ -27,7 +27,7 @@ The primary objectives are:
 * **Private Cloud:** Proxmox VE – A bare-metal virtualization solution (ISO-based installation) for hosting VMs on each site.
 * **VPN:** OpenVPN – For creating encrypted site-to-site VPNs to secure interconnections and enable remote access.
 * **IPAM:** NetBox – Serves as the network source of truth (IPAM/DCIM) with an API for documenting and automating IP addresses, prefixes, and devices.
-* **Observability:** Elasticsearch – For centralizing, searching, and analyzing logs (and potentially metrics) to support monitoring and investigations.
+* **Observability:** JUNKyard – For centralizing, searching, and analyzing logs (and potentially metrics) to support monitoring and investigations.
 * **Firewall:** pfSense (FreeBSD-based) – Acts as a router/firewall to filter traffic and minimize exposure.
 
 All technologies must beactively supported, maintained, and updated by their respective communities.
@@ -58,7 +58,8 @@ At a minimum, the diagram must illustrate:
 1. VPN termination points, routed subnets, and encryption.
 1. Control points (firewalls and key rules).
 1. Bastion host (allowed flows, authentication, logging).
-1. NetBox + Elasticsearch (locations, access controls, flows).
+1. JUNKyard (centralised logging)
+1. NetBox(locations, access controls, flows).
 1. DNS forwarding (forwarders, zones, resolution).
 
 ## Deliverables
@@ -101,7 +102,7 @@ The project follows a phased approach (using [milestones](https://github.com/mr-
 1. Functionality and robustness of the infrastructure.
 1. Code quality and readability.
 1. Security and effectiveness of firewall configurations.
-1. Relevance of analyses performed via Elasticsearch.
+1. Relevance of analyses performed via JUNKyard.
 1. Justification of technical choices.
 
 ### Bonus Features
