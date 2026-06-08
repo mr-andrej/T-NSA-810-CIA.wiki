@@ -21,7 +21,7 @@ Configure a **pfSense firewall** on **Site 2 (cloud)** to:
   - `vtnet1` → LAN trunk (vmbr137)
 - VLANs configured on LAN interface:
   - VLAN 10 → **DMZ** (Bastion / Jump Server)
-  - VLAN 20 → **Monitoring / IPAM** (Ansible, Terraform, Vault, Elasticsearch, Grafana)
+  - VLAN 20 → **Monitoring / IPAM** (Ansible, Terraform, Vault, JUNKyard)
 - Admin VPN client network: `192.168.100.0/24` (OpenVPN server on UDP 1194)
 - Site-to-site VPN tunnel: `172.16.0.0/30` (OpenVPN peer-to-peer on UDP 1195)
 
@@ -268,7 +268,7 @@ Navigate to: `Firewall > Rules > OPT1`
 
 Navigate to: `Firewall > Rules > OPT2`
 
-> This interface hosts the Monitoring/Ops stack (`192.168.20.1`): Ansible, Terraform, Vault, Elasticsearch, Prometheus, Grafana, NetBox.
+> This interface hosts the Monitoring/Ops stack (`192.168.20.1`): Ansible, Terraform, Vault, JUNKyard, NetBox.
 
 | # | Action | Protocol | Source            | Destination    | Port        | Description                                              |
 |---|--------|----------|-------------------|----------------|-------------|----------------------------------------------------------|
