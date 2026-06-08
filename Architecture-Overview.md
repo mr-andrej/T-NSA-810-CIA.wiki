@@ -6,8 +6,10 @@ The infrastructure is segmented using VLANs on both sites.
 Each VLAN has its own gateway interface on pfSense.
 
 [Open original diagram format](https://drive.google.com/file/d/1119HAxnBc6-WvZoBgFGuCiQzV4mQnV9I/view?usp=sharing)
-<br/><br/>
-<img width="1100" height="500" alt="image" src="https://github.com/user-attachments/assets/ff35ba0b-0b61-4a99-be6d-2655c9d47b71" />---
+
+![Network Architecture Diagram](https://github.com/user-attachments/assets/ff35ba0b-0b61-4a99-be6d-2655c9d47b71)
+
+---
 
 ## Site 1 – Internal (On-Premises)
 
@@ -47,7 +49,7 @@ Each VLAN has its own gateway interface on pfSense.
 
 * Only site exposed to WAN (pfSense only)
 * Bastion is the single administrative entry point
-* Monitoring stack isolated in dedicated VLAN
+* Monitoring stack isolated in dedicated VLAN — runs [JUNKyard](https://github.com/mr-andrej/junkyard) for centralized log aggregation
 * No business applications hosted here
 
 ---
@@ -147,6 +149,22 @@ Denied:
 
 ---
 
+## Log Aggregation Flow (All VMs → JUNKyard)
+
+```
+S1-APP (10.0.10.1)      ──TCP 5514──┐
+S1-DB  (10.0.20.1)      ──TCP 5514──┤
+S1-FW  (172.16.0.2)     ──UDP 5514──┤──▶ JUNKyard @ S2-MT (192.168.20.1:5514)
+S2-FW  (192.168.20.254) ──UDP 5514──┤
+S2-JS  (192.168.10.10)  ──TCP 5514──┘
+```
+
+* Web UI accessible at `http://192.168.20.1:8080` (VPN required)
+* Full-text search, host/level filtering, 30-day retention
+* pfSense nodes send via UDP; Linux VMs via TCP (rsyslog)
+
+---
+
 # DNS Forwarding
 
 * pfSense handles DNS forwarding
@@ -164,7 +182,7 @@ Denied:
 * **Least privilege routing**
 * **Controlled administrative access**
 * **Emergency kill-switch capability**
-* **Centralized logging and observability**
+* **Centralized logging and observability** via [JUNKyard](https://github.com/mr-andrej/junkyard) (lightweight Go-based log aggregation, replaces Elasticsearch/Grafana/Kibana)
 
 ---
 
@@ -179,5 +197,3 @@ This architecture supports horizontal scaling:
 * Hub-and-spoke VPN model remains unchanged
 * No re-architecture required
 * IP scheme remains consistent and extensible
-
----
