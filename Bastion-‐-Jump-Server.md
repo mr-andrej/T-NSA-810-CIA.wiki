@@ -159,6 +159,7 @@ Only essential components are installed and enabled:
 - SSH server (hardened configuration)
 - User account management
 - Basic system logging
+- rsyslog (for log forwarding to JUNKyard on S2-MT)
 - Network tools required for administration
 - Security updates and minimal system services
 
@@ -234,9 +235,7 @@ This configuration is managed by Ansible and stored in the GitOps repository. Ma
 
 ### Overview
 
-Every SSH connection attempt on the bastion — successful or failed — is logged by the system. Logs are generated locally and periodically forwarded to the Monitoring VM (S2-MT) for centralized access and future ingestion into the observability stack.
-
-> **Note on observability stack:** A full Filebeat → Elasticsearch pipeline is planned as part of the monitoring EPIC. In the meantime, logs are forwarded as structured files to S2-MT where they are accessible for querying and auditing.
+Every SSH connection attempt on the bastion — successful or failed — is logged by the system. Logs are forwarded in real time to the JUNKyard log aggregation server on S2-MT via rsyslog, where they are visible in the JUNKyard web UI and queryable via the CLI.
 
 ### Local Logging
 
@@ -252,45 +251,56 @@ SSH access logs are written to `/var/log/auth.log` on the bastion by the system'
 
 Each log entry contains: **timestamp**, **username**, **source IP**, **port**, and **authentication result**.
 
-### Log Forwarding to S2-MT
+### Log Forwarding to JUNKyard
 
-Logs are forwarded from the bastion to S2-MT every 5 minutes via a cron job running as the `bastion` system user.
+Bastion logs are forwarded to JUNKyard on S2-MT in real time via rsyslog over TCP.
 
-**Forwarding mechanism:**
+**Forwarding configuration** (`/etc/rsyslog.d/99-junkyard.conf` on the bastion):
 
 ```
-bastion (/var/log/auth.log)
-    → rsync via SSH (bastion → bastion-logs@S2-MT)
-    → /var/log/bastion/bastion-auth.log on S2-MT
+*.* @@192.168.20.1:5514
 ```
 
-A dedicated user `bastion-logs` is created on S2-MT with access restricted to `/var/log/bastion/` only. This user has no sudo rights and cannot access any other part of the system.
+This forwards all syslog events — including SSH auth events from `/var/log/auth.log` — to JUNKyard's TCP syslog listener on port 5514.
 
-**Cron schedule:** every 5 minutes (`*/5 * * * *`)
+To verify forwarding is active:
 
-**Script location on bastion:** `/usr/local/bin/sync-bastion-logs.sh`
+```bash
+sudo netstat -tn | grep 5514
+# Should show ESTABLISHED
+```
 
-**Log location on S2-MT:** `/var/log/bastion/bastion-auth.log`
+### Querying Bastion Logs via JUNKyard
 
-### Querying Logs on S2-MT
+From S2-MT, bastion logs can be queried using the JUNKyard CLI:
 
-From S2-MT, logs can be queried directly:
+```bash
+# View recent bastion logs
+junk logs --host s2-js --limit 20
+
+# Filter for SSH authentication events
+junk logs --host s2-js --source sshd --limit 50
+```
+
+Or via the web UI at `http://192.168.20.1:8080` — filter by host `s2-js`.
+
+Alternatively, logs are still accessible locally on the bastion:
 
 ```bash
 # View all recent SSH events
-tail -f /var/log/bastion/bastion-auth.log
+tail -f /var/log/auth.log
 
 # Filter successful logins
-grep "Accepted publickey" /var/log/bastion/bastion-auth.log
+grep "Accepted publickey" /var/log/auth.log
 
 # Filter failed attempts
-grep "Failed" /var/log/bastion/bastion-auth.log
+grep "Failed" /var/log/auth.log
 
 # Filter by username
-grep "for lucas" /var/log/bastion/bastion-auth.log
+grep "for lucas" /var/log/auth.log
 
 # Filter by source IP
-grep "192.168.100.2" /var/log/bastion/bastion-auth.log
+grep "192.168.100.2" /var/log/auth.log
 ```
 
 ### Log Pipeline Architecture
@@ -300,15 +310,12 @@ grep "192.168.100.2" /var/log/bastion/bastion-auth.log
       │ writes
       ▼
 /var/log/auth.log
-      │ rsync every 5 min (cron, bastion user)
+      │ rsyslog TCP (real time, port 5514)
       ▼
-bastion-logs@192.168.20.1
-      │ writes
+JUNKyard on S2-MT (192.168.20.1)
+      │
       ▼
-/var/log/bastion/bastion-auth.log
-      │ (future)
-      ▼
-Elasticsearch → Kibana dashboards
+SQLite database → Web UI / CLI / REST API
 ```
 
 ---
@@ -322,7 +329,7 @@ Elasticsearch → Kibana dashboards
 | Bastion                     | S1-APP (`10.0.10.1`)      | 22   | ✅ Yes                          |
 | Bastion                     | S1-DB (`10.0.20.1`)       | 22   | ✅ Yes                          |
 | Bastion                     | S2-MT (`192.168.20.1`)    | 22   | ✅ Yes                          |
-| Bastion (`bastion-logs`)    | S2-MT (`192.168.20.1`)    | 22   | ✅ Yes — log sync only          |
+| Bastion                     | S2-MT (`192.168.20.1`)    | 5514 | ✅ Yes — rsyslog to JUNKyard    |
 | Admin VPN                   | S1-APP / S1-DB / S2-MT    | 22   | ❌ No — must go through bastion |
 
 ---
@@ -337,8 +344,7 @@ Key security principles applied to the bastion:
 - Only modern cryptographic algorithms allowed
 - Idle sessions automatically disconnected after 10 minutes
 - All connections and authentication attempts logged via `LogLevel VERBOSE`
-- Logs forwarded to S2-MT every 1 minute for centralized auditing
-- Log forwarding uses a dedicated restricted user (`bastion-logs`) with no sudo rights
+- Logs forwarded in real time to JUNKyard on S2-MT via rsyslog TCP
 - Configuration fully reproducible from the GitOps repository via Ansible
 
 ---
@@ -349,6 +355,6 @@ The bastion is a single virtual machine with a clearly defined role. It is not t
 
 The remote / cloud environment contains other VMs:
 - S2-FW — firewall and VPN endpoint
-- S2-MT — monitoring, ops, and IPAM stack
+- S2-MT — monitoring, ops, and IPAM stack (runs JUNKyard)
 
 The bastion itself remains a dedicated VM whose sole purpose is administrative access. Administrators connect to the bastion, then reach internal systems through private networks or VPN tunnels.
