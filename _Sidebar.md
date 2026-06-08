@@ -22,9 +22,7 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 - [[Proxmox VE]]
 
 ## Data & Monitoring
-- [[Grafana]]
-- [[ElasticSearch]]
-- [[Prometheus]]
+- [[JUNKyard]]
 
 ## GitOps
 - [[Repository Strategy]]
