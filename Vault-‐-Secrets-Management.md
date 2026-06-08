@@ -3,7 +3,7 @@
 HashiCorp Vault will be deployed as a **self-hosted service** inside the infrastructure, running on a **dedicated service VM**.
 
 This VM will be located on the **remote/cloud Proxmox site (Site 2)**, which already hosts shared and centralized services such as:
-- Observability (Elasticsearch)
+- Observability (JUNKyard)
 - IPAM (NetBox)
 
 Placing Vault on the remote site allows:
