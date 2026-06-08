@@ -98,7 +98,7 @@ To avoid unnecessary complexity, the project defines a **minimal viable usage sc
 - IP address allocation for:
   - Firewalls
   - Bastion host
-  - Service VMs (Vault, NetBox, Elasticsearch)
+  - Service VMs (Vault, NetBox, JUNKyard)
 - Basic documentation of devices and VMs
 - Manual or semi-automated updates
 
