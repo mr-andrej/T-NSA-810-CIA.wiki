@@ -19,6 +19,7 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 ## Infrastructure Management
 - [[Infrastructure as code tools]]
 - [[Netbox ‐ IPAM Solution]]
+- [[NetBox IPAM: Deployment, Population & Sync]]
 - [[Proxmox VE]]
 
 ## Data & Monitoring
