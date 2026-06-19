@@ -1,4 +1,4 @@
-# Rebuild Runbook - Full Infrastructure Reconstruction Guide
+### Rebuild Runbook - Full Infrastructure Reconstruction Guide
 
 **Scope:** Complete step-by-step reconstruction of both Proxmox sites (Site 1 on-prem, Site 2 cloud), covering Proxmox setup, network configuration, VM provisioning, firewall rules, VPN, bastion, IPAM, observability, and application deployment.
 
