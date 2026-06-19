@@ -1,9 +1,8 @@
-
 **Scope:** Complete step-by-step reconstruction of both Proxmox sites (Site 1 on-prem, Site 2 cloud), covering Proxmox setup, network configuration, VM provisioning, firewall rules, VPN, bastion, IPAM, observability, and application deployment.
 
 **Audience:** Infrastructure team (PAR_14). Assumes physical/cloud host access and Proxmox ISOs available.
 
-**Estimated time:** 3–4 hours for a clean rebuild by an experienced operator.
+**Estimated time:** 4–6 hours for a clean rebuild by an experienced operator.
 
 ---
 
@@ -1115,11 +1114,12 @@ Replace the temporary "allow all" OpenVPN rules with least-privilege rules. All 
 | 1 | Pass | TCP | `192.168.100.0/24` | This Firewall | 443 | Admin VPN → pfSense WebUI |
 | 2 | Pass | TCP | `172.16.0.0/30` | This Firewall | 443 | Tunnel → pfSense WebUI |
 | 3 | Block | TCP | `192.168.100.0/24` | `192.168.20.0/24` | 22 | Block direct SSH Admin → Monitoring |
-| 4 | Pass | TCP | `192.168.100.0/24` | `192.168.10.0/24` | 22 | Admin VPN → bastion SSH |
-| 5 | Pass | TCP/UDP | `10.0.0.0/8` | `192.168.0.0/16` | * | Inter-site: S1 → S2 via tunnel |
-| 6 | Pass | TCP/UDP | `172.16.0.0/30` | `192.168.20.1/32` | 5514 | Syslog S1-FW → JUNKyard |
-| 7 | Pass | TCP | `192.168.100.0/24` | `10.0.0.0/8` | 443 | Admin VPN → S1 pfSense WebUI |
-| 8 | Block | any | * | * | * | Block all other tunnel traffic |
+| 4 | Pass | TCP | `192.168.100.0/24` | `192.168.20.0/24` | 80 | HTTP — NetBox access from Admin VPN |
+| 5 | Pass | TCP | `192.168.100.0/24` | `192.168.10.0/24` | 22 | Admin VPN → bastion SSH |
+| 6 | Pass | TCP/UDP | `10.0.0.0/8` | `192.168.0.0/16` | * | Inter-site: S1 → S2 via tunnel |
+| 7 | Pass | TCP/UDP | `172.16.0.0/30` | `192.168.20.1/32` | 5514 | Syslog S1-FW → JUNKyard |
+| 8 | Pass | TCP | `192.168.100.0/24` | `10.0.0.0/8` | 443 | Admin VPN → S1 pfSense WebUI |
+| 9 | Block | any | * | * | * | Block all other tunnel traffic |
 
 ---
 
@@ -1458,16 +1458,194 @@ junk logs --host s2-js --source sshd --limit 10
 
 ## Phase 8 — IPAM — NetBox
 
-> **Note:** This section is a placeholder. The full NetBox deployment and population procedures are documented in the wiki pages "Netbox ‐ IPAM Solution" and "NetBox IPAM: Deployment, Population & Sync". Consult those pages for complete instructions.
+NetBox is the authoritative source of truth for the network infrastructure. It runs on S2-MT alongside JUNKyard and tracks sites, VLANs, prefixes, IP addresses, and devices across both sites.
 
-NetBox runs on S2-MT (`192.168.20.1`) alongside JUNKyard.
+The setup uses a **hybrid model**: structural data (sites, VLANs, prefixes, pfSense IPs) is populated declaratively via Ansible, while the 4 managed Linux VMs have their real IPs auto-discovered and synced. NetBox then serves as a dynamic Ansible inventory, closing the loop.
 
-High-level steps:
+| Component | Value |
+|---|---|
+| Host | S2-MT (`192.168.20.1`, VLAN 20) |
+| NetBox version | 4.2 |
+| Database | PostgreSQL (local) |
+| Cache / queue | Redis (local) |
+| WSGI server | Gunicorn (`127.0.0.1:8001`) |
+| Reverse proxy | Nginx (port 80) |
+| URL | `http://192.168.20.1` (Admin VPN only) |
 
-1. Install NetBox on S2-MT following the official NetBox documentation
-2. Populate the IPAM with all subnets, VLANs, IP addresses, and VM records documented in the Reference sections above
-3. Configure any automated sync between the live infrastructure and NetBox
-4. Access the NetBox UI via VPN at the configured port on `192.168.20.1`
+> Port 8080 is occupied by JUNKyard. NetBox is served on port 80 via Nginx.
+
+### 8.1 Prerequisites — Ansible Collections
+
+On the Ansible control node (S2-MT):
+
+```bash
+ansible-galaxy collection install netbox.netbox ansible.utils
+pip3 install pynetbox netaddr --break-system-packages
+```
+
+### 8.2 Deploy NetBox
+
+NetBox is deployed via a custom Ansible role (`roles/netbox`).
+
+```bash
+ansible-playbook playbooks/netbox.yaml --ask-become-pass
+```
+
+The role performs the following in order:
+
+1. Installs dependencies (PostgreSQL, Redis, Python venv build deps, Nginx)
+2. Creates the PostgreSQL database and user
+3. Creates the `netbox` system user
+4. Clones the NetBox repository at the pinned version
+5. Deploys `configuration.py` (DB, Redis, secret key, allowed hosts)
+6. Runs the official `upgrade.sh` (venv + migrations + static files)
+7. Creates the superuser
+8. Deploys Gunicorn + two systemd services (`netbox`, `netbox-rq`)
+9. Deploys the Nginx reverse proxy config
+
+Verify all three services are running:
+
+```bash
+sudo systemctl status netbox       # Gunicorn / web
+sudo systemctl status netbox-rq    # background task worker
+sudo systemctl status nginx        # reverse proxy
+```
+
+> **Default credentials warning:** Change the NetBox admin password (`admin123`) and DB password (`changeme-netbox-2026`) before any non-lab use. Migration to Ansible Vault is tracked in issue #62.
+
+> **Disk:** S2-MT has a small 7.6 GB root volume. Monitor usage with `df -h /`.
+
+If the superuser login fails after deploy (masked by `|| true` in the playbook), recreate manually:
+
+```bash
+sudo -u netbox /opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py createsuperuser
+```
+
+### 8.3 Firewall Rule for NetBox Access
+
+NetBox must not be reachable from the WAN. Add this rule on S2-FW if not already present:
+
+**Firewall → Rules → OpenVPN:**
+
+| Source | Destination | Port | Description |
+|---|---|---|---|
+| `192.168.100.0/24` | `192.168.20.0/24` | 80 | HTTP — NetBox access from Admin VPN |
+
+Validate:
+
+```bash
+# From Admin VPN (connected) — should return HTTP 200
+curl -I http://192.168.20.1
+
+# From WAN — blocked (no rule, dropped by default deny)
+```
+
+### 8.4 Populate Declarative Data
+
+Structural data that Ansible cannot discover (pfSense firewalls, WAN IPs, tunnel endpoints) is populated declaratively:
+
+```bash
+ansible-playbook playbooks/netbox_populate.yaml
+```
+
+This creates:
+
+| Category | Items |
+|---|---|
+| Sites | Site 1 - Internal, Site 2 - Cloud |
+| VLANs | Servers (10), Database (20) @ Site 1 · DMZ (10), Monitoring (20) @ Site 2 |
+| Prefixes | All subnets (LAN, VLANs, Admin VPN, tunnel) |
+| Device roles | Firewall, Server |
+| Manufacturer / type | Generic / Virtual Machine |
+| Devices | S1-FW, S1-APP, S1-DB, S2-FW, S2-JS, S2-MT |
+| Static IPs | pfSense gateways, public WAN IPs, tunnel endpoints |
+
+This playbook is **idempotent** — safe to re-run. It deliberately does **not** create interfaces or IPs for the 4 managed Linux VMs; those are handled by the sync playbook below.
+
+### 8.5 Sync Real Infrastructure → NetBox
+
+The 4 managed Linux VMs (S1-APP, S1-DB, S2-JS, S2-MT) have their real IPs discovered and pushed to NetBox:
+
+```bash
+ansible-playbook playbooks/netbox_sync.yaml
+```
+
+How it works:
+
+1. Ansible connects to each VM (via bastion ProxyJump) and gathers facts
+2. Extracts the primary interface and real IP from `ansible_facts['default_ipv4']`
+3. For each VM, ensures in NetBox: the interface exists (e.g. `enp6s18.10`), the IP is assigned to it, and the IP is set as the device's primary IPv4
+4. Synced IPs are tagged with the description "Auto-synced from real infrastructure"
+
+> **Why only 4 VMs?** Ansible can only discover IPs on hosts it can SSH into. pfSense firewalls (BSD), WAN IPs, and tunnel endpoints are not Ansible-managed, so they stay declarative.
+
+Validate the sync captures real changes:
+
+```bash
+# 1. Add a temporary IP on a test VM
+ssh s1-app
+sudo ip addr add 10.0.10.99/24 dev enp6s18.10
+
+# 2. Re-run the sync
+ansible-playbook playbooks/netbox_sync.yaml
+
+# 3. Check NetBox — the new IP should appear (proves real discovery)
+```
+
+### 8.6 NetBox as Dynamic Ansible Inventory
+
+Once populated, NetBox feeds Ansible's inventory directly, so the IPAM becomes the operational source of truth.
+
+Inventory file (`inventory/netbox_inventory.yaml`):
+
+```yaml
+plugin: netbox.netbox.nb_inventory
+api_endpoint: http://192.168.20.1
+token: <NETBOX_TOKEN>
+validate_certs: false
+
+group_by:
+  - sites
+  - device_roles
+
+compose:
+  ansible_host: primary_ip4.address | default('') | ansible.utils.ipaddr('address')
+```
+
+Verify:
+
+```bash
+ansible-inventory -i inventory/netbox_inventory.yaml --graph
+```
+
+Expected output groups devices by site and role:
+
+```
+@all:
+  |--@sites_site1:
+  |  |--S1-APP
+  |  |--S1-DB
+  |  |--S1-FW
+  |--@sites_site2:
+  |  |--S2-FW
+  |  |--S2-JS
+  |  |--S2-MT
+  |--@device_roles_server: ...
+  |--@device_roles_firewall: ...
+```
+
+If a device is added in NetBox, it appears automatically in the Ansible inventory — no static `hosts.yaml` edit needed.
+
+### 8.7 NetBox Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `Duplicate IP address found in global table` | IP exists on a different (fictive) interface | Remove fictive `eth0` interfaces; let sync own VM IPs |
+| `assigned_object.interface` unsupported | Wrong key in `netbox_ip_address` | Use `name:` (not `interface:`) inside `assigned_object` |
+| `ansible_host` is a dict, SSH fails | `primary_ip4` returns full object | Use `primary_ip4.address \| ansible.utils.ipaddr('address')` |
+| IP column empty in Devices table | Primary IP not set on device | Add the "set primary IP" task in sync playbook |
+| Prefix becomes `/32` | Netmask conversion error | Use `ansible_facts['default_ipv4']['prefix']` directly |
+| Superuser login fails after deploy | `createsuperuser` masked by `\|\| true` | Recreate manually (see 8.2) |
 
 ---
 
@@ -1546,7 +1724,17 @@ Run through these checks to confirm the entire infrastructure is operational.
 - [ ] Logs arriving from all 5 sources (s1-app, s1-db, s1-fw, s2-fw, s2-js)
 - [ ] CLI works: `junk logs --host s2-js --source sshd --limit 5`
 
-### 10.6 Application Layer
+### 10.6 IPAM — NetBox
+
+- [ ] NetBox services running: `systemctl status netbox netbox-rq nginx`
+- [ ] Web UI accessible at `http://192.168.20.1` via Admin VPN (HTTP 200)
+- [ ] Web UI **not** accessible from WAN or non-VPN networks
+- [ ] Declarative data populated: 2 sites, 4 VLANs, all prefixes, 6 devices visible
+- [ ] Sync playbook completes: `ansible-playbook playbooks/netbox_sync.yaml`
+- [ ] All 4 Linux VMs show correct primary IPs in NetBox Devices table
+- [ ] Dynamic inventory works: `ansible-inventory -i inventory/netbox_inventory.yaml --graph`
+
+### 10.7 Application Layer
 
 - [ ] S1-APP application is running and healthy
 - [ ] S1-APP can connect to S1-DB PostgreSQL on port 5432
