@@ -1,0 +1,1589 @@
+# Rebuild Runbook - Full Infrastructure Reconstruction Guide
+
+**Scope:** Complete step-by-step reconstruction of both Proxmox sites (Site 1 on-prem, Site 2 cloud), covering Proxmox setup, network configuration, VM provisioning, firewall rules, VPN, bastion, IPAM, observability, and application deployment.
+
+**Audience:** Infrastructure team (PAR_14). Assumes physical/cloud host access and Proxmox ISOs available.
+
+**Estimated time:** 3–4 hours for a clean rebuild by an experienced operator.
+
+---
+
+## Dependency Map — Build Order
+
+The infrastructure must be built in this order. Each phase depends on the one before it.
+
+```
+Phase 0: Prerequisites & Planning
+    │
+Phase 1: Proxmox Hosts (both sites)
+    │
+Phase 2: Site 2 — Core (VPN hub, first)
+    ├── 2A: S2-FW (pfSense — WAN, VLANs, Admin VPN, S2S VPN server)
+    ├── 2B: S2-JS (Bastion VM — networking only)
+    └── 2C: S2-MT (Monitoring VM — networking only)
+    │
+Phase 3: Site 1 — Core
+    ├── 3A: S1-FW (pfSense — VLANs, S2S VPN client)
+    ├── 3B: S1-APP (App Server VM)
+    └── 3C: S1-DB (Database Server VM)
+    │
+Phase 4: Inter-Site Connectivity
+    ├── 4A: Site-to-site VPN tunnel verification
+    ├── 4B: Inter-site routing
+    └── 4C: Inter-site DNS forwarding
+    │
+Phase 5: Firewall Hardening (both sites)
+    │
+Phase 6: Bastion — SSH Hardening & Access
+    │
+Phase 7: Observability — JUNKyard
+    │
+Phase 8: IPAM — NetBox
+    │
+Phase 9: Application Deployment
+    │
+Phase 10: Full Validation
+```
+
+---
+
+## Reference — VM Inventory
+
+| VM | Site | VLAN | IP | Role | Gateway |
+|---|---|---|---|---|---|
+| S1-FW | 1 | WAN / trunk | WAN: public IP, OPT1: `10.0.10.254`, OPT2: `10.0.20.254` | pfSense firewall + VPN client | — |
+| S1-APP | 1 | VLAN 10 (Servers) | `10.0.10.1` | Application server | `10.0.10.254` |
+| S1-DB | 1 | VLAN 20 (Database) | `10.0.20.1` | Database server (PostgreSQL) | `10.0.20.254` |
+| S2-FW | 2 | WAN / trunk | WAN: `5.196.45.7`, OPT1: `192.168.10.1`, OPT2: `192.168.20.254` | pfSense firewall + VPN hub | — |
+| S2-JS | 2 | VLAN 10 (DMZ) | `192.168.10.10` | Bastion / jump server | `192.168.10.1` |
+| S2-MT | 2 | VLAN 20 (Monitoring) | `192.168.20.1` | Monitoring (JUNKyard), IPAM (NetBox), IaC tools | `192.168.20.254` |
+
+---
+
+## Reference — Network Map
+
+| Network | Subnet | Purpose |
+|---|---|---|
+| Site 1 VLAN 10 | `10.0.10.0/24` | Application servers |
+| Site 1 VLAN 20 | `10.0.20.0/24` | Database servers |
+| Site 2 VLAN 10 | `192.168.10.0/24` | DMZ / Bastion |
+| Site 2 VLAN 20 | `192.168.20.0/24` | Monitoring / Ops |
+| VPN Tunnel | `172.16.0.0/30` | Site-to-site point-to-point |
+| Admin VPN | `192.168.100.0/24` | Remote admin clients |
+| Site 1 WAN | `5.196.50.51` (public) | S1-FW WAN |
+| Site 2 WAN | `5.196.45.7` (public) | S2-FW WAN |
+
+---
+
+## Phase 0 — Prerequisites & Planning
+
+Before beginning, confirm the following are available:
+
+- [ ] Two Proxmox VE hosts are accessible (one per site), with Proxmox installed from the official ISO
+- [ ] pfSense ISO downloaded and uploaded to each Proxmox host's ISO storage
+- [ ] Ubuntu 24.04 Server ISO (or cloud-init template) uploaded to each Proxmox host
+- [ ] Public IP addresses assigned and confirmed: `5.196.50.51` (Site 1), `5.196.45.7` (Site 2)
+- [ ] WAN gateway IPs known for both sites
+- [ ] SSH key pairs generated for all team members who need access
+- [ ] The `junkyard` source repository is available at https://github.com/mr-andrej/junkyard
+
+**Constraint:** Each site supports a maximum of **3 VMs**. Role assignment must be precise.
+
+---
+
+## Phase 1 — Proxmox Host Setup (Both Sites)
+
+Proxmox VE is the virtualization layer. It hosts VMs but does not perform firewall, VPN, or routing functions.
+
+### 1.1 Install Proxmox VE
+
+Follow the official Proxmox installation guide: https://www.proxmox.com/en/products/proxmox-virtual-environment/get-started
+
+Perform a minimal installation on each host. After install:
+
+- Apply all available security updates
+- Disable the enterprise repository if no subscription (replace with the no-subscription repo)
+- Set the admin password and note it securely
+- Confirm web UI access on `https://<host-ip>:8006`
+
+### 1.2 Configure Network Bridges
+
+Network bridges connect VMs to physical/virtual networks. The bridges are **not** VLAN-aware — VLAN segmentation is handled by pfSense inside the VMs.
+
+#### Site 1
+
+| Bridge | Purpose | Connected To |
+|---|---|---|
+| `vmbr0` | WAN access | Physical NIC / WAN uplink |
+
+> Site 1 uses a single bridge. S1-FW handles VLAN tagging on a trunk interface (`vtnet0`).
+
+#### Site 2
+
+| Bridge | Purpose | Connected To |
+|---|---|---|
+| `vmbr0` | WAN access | Physical NIC / WAN uplink |
+| `vmbr137` | LAN trunk (internal VLANs) | Internal-only (no physical uplink) |
+
+> Site 2 uses two bridges. S2-FW has `vtnet0` (WAN on `vmbr0`) and `vtnet1` (LAN trunk on `vmbr137`). All other Site 2 VMs connect to `vmbr137`.
+
+Create `vmbr137` on the Site 2 Proxmox host:
+
+**Datacenter → Node → Network → Create → Linux Bridge**
+
+| Field | Value |
+|---|---|
+| Name | `vmbr137` |
+| Autostart | ✅ |
+| Comment | LAN trunk — internal VLANs |
+
+No IP address or gateway. Apply the configuration.
+
+### 1.3 Upload ISOs
+
+Upload the pfSense ISO and Ubuntu 24.04 ISO to each Proxmox host:
+
+**Datacenter → Node → local → ISO Images → Upload**
+
+---
+
+## Phase 2 — Site 2 Core (Build First — VPN Hub)
+
+Site 2 is built first because it is the VPN hub. Site 1 cannot establish its tunnel until Site 2's VPN server is running.
+
+### 2A — S2-FW (pfSense Firewall + VPN Hub)
+
+#### 2A.1 Create the VM in Proxmox
+
+| Setting | Value |
+|---|---|
+| VM ID | pick one (e.g. 100) |
+| Name | `S2-FW` |
+| ISO | pfSense ISO |
+| CPU | 2 vCPU |
+| RAM | 2 GB |
+| Disk | 16 GB (virtio-blk) |
+| NIC 1 | `vmbr0` (WAN), Model: VirtIO |
+| NIC 2 | `vmbr137` (LAN trunk), Model: VirtIO |
+
+Start the VM and complete the pfSense installer. Accept defaults. After reboot, access the console.
+
+#### 2A.2 Assign Interfaces
+
+During pfSense first-boot wizard or via console:
+
+| Interface | Assignment | Device |
+|---|---|---|
+| WAN | `vtnet0` | `vmbr0` |
+| LAN | `vtnet1` | `vmbr137` |
+
+#### 2A.3 Configure WAN Interface
+
+Navigate to: **Interfaces → WAN**
+
+| Field | Value |
+|---|---|
+| IPv4 Configuration | Static IPv4 |
+| IPv4 Address | `5.196.45.7` (with correct subnet mask, typically `/24`) |
+| IPv4 Gateway | The WAN gateway provided by the hosting provider |
+
+Uncheck "Block private networks" and "Block bogon networks" only if the WAN IP is in a private range during testing. Re-enable for production.
+
+#### 2A.4 Configure LAN Interface
+
+Navigate to: **Interfaces → LAN**
+
+| Field | Value |
+|---|---|
+| IPv4 Configuration | Static IPv4 |
+| IPv4 Address | `192.168.1.254/24` |
+| IPv4 Gateway | None |
+
+#### 2A.5 Create VLANs
+
+Navigate to: **Interfaces → Assignments → VLANs**
+
+| VLAN ID | Parent Interface | Description |
+|---|---|---|
+| 10 | `vtnet1` (LAN) | DMZ |
+| 20 | `vtnet1` (LAN) | Monitoring / IPAM |
+
+Navigate to: **Interfaces → Assignments** and assign:
+
+- VLAN 10 → OPT1
+- VLAN 20 → OPT2
+
+#### 2A.6 Configure VLAN Interfaces
+
+**OPT1 (VLAN 10 — DMZ):**
+
+- Enable: ✅
+- Static IPv4: `192.168.10.1/24`
+- No upstream gateway
+
+**OPT2 (VLAN 20 — Monitoring):**
+
+- Enable: ✅
+- Static IPv4: `192.168.20.254/24`
+- No upstream gateway
+
+#### 2A.7 Set Up the Certificate Authority
+
+This CA is shared by both the Admin VPN and the site-to-site VPN.
+
+Navigate to: **System → Cert. Manager → CAs → Add**
+
+| Field | Value |
+|---|---|
+| Method | Create an internal Certificate Authority |
+| Descriptive name | `site2-vpn-ca` |
+| Key type | RSA, 2048 bit |
+| Digest Algorithm | SHA256 |
+| Lifetime | 3650 |
+| Common Name | `site2-vpn-ca` |
+
+Save.
+
+#### 2A.8 Set Up the Admin VPN (Port 1194)
+
+This VPN provides remote access for administrators.
+
+**Create the server certificate:**
+
+Navigate to: **System → Cert. Manager → Certificates → Add**
+
+| Field | Value |
+|---|---|
+| Method | Create an internal Certificate |
+| Descriptive name | `site2-vpn-server` |
+| Certificate Authority | `site2-vpn-ca` |
+| Key type | RSA, 2048 bit |
+| Digest Algorithm | SHA256 |
+| Lifetime | 398 |
+| Common Name | `site2-vpn-server` |
+| Certificate Type | Server Certificate |
+
+**Create the OpenVPN server:**
+
+Navigate to: **VPN → OpenVPN → Servers → Add**
+
+| Field | Value |
+|---|---|
+| Server mode | Remote Access (SSL/TLS + User Auth) |
+| Backend | Local Database |
+| Device mode | tun |
+| Protocol | UDP on IPv4 only |
+| Interface | WAN |
+| Local port | 1194 |
+| TLS Configuration | ✅ Use a TLS Key (auto-generate) |
+| Peer Certificate Authority | `site2-vpn-ca` |
+| Server certificate | `site2-vpn-server` |
+| DH Parameter Length | 2048 bit |
+| Data Encryption Algorithms | AES-256-GCM, AES-128-GCM, CHACHA20-POLY1305 |
+| Auth digest algorithm | SHA256 |
+| IPv4 Tunnel Network | `192.168.100.0/24` |
+| IPv4 Local networks | `192.168.1.0/24, 192.168.10.0/24, 192.168.20.0/24, 10.0.0.0/8` |
+| Topology | Subnet |
+
+> Including `10.0.0.0/8` in Local Networks allows admin clients to reach Site 1 through the S2S tunnel once it is established later.
+
+**Create a VPN user:**
+
+Navigate to: **System → User Manager → Add**
+
+| Field | Value |
+|---|---|
+| Username | `<admin-username>-vpn` |
+| Password | (strong password) |
+| Certificate | ✅ Create a user certificate using `site2-vpn-ca` |
+
+**Install the client export package:**
+
+Navigate to: **System → Package Manager → Available Packages**
+
+Install `openvpn-client-export`.
+
+**Export the .ovpn file:**
+
+Navigate to: **VPN → OpenVPN → Client Export**
+
+Find the user → Export "Most Clients" → download the `.ovpn` file. Distribute to the admin team.
+
+#### 2A.9 Set Up the Site-to-Site VPN Server (Port 1195)
+
+This VPN connects Site 1 to Site 2.
+
+**Create the server certificate:**
+
+Navigate to: **System → Cert. Manager → Certificates → Add**
+
+| Field | Value |
+|---|---|
+| Method | Create an internal Certificate |
+| Descriptive name | `s2s-site2-server` |
+| Certificate Authority | `site2-vpn-ca` |
+| Key type | RSA, 2048 |
+| Digest Algorithm | SHA256 |
+| Lifetime | 398 |
+| Common Name | `s2s-site2-server` |
+| Certificate Type | Server Certificate |
+
+**Create the client certificate (for Site 1):**
+
+Navigate to: **System → Cert. Manager → Certificates → Add**
+
+| Field | Value |
+|---|---|
+| Method | Create an internal Certificate |
+| Descriptive name | `s2s-site1-client` |
+| Certificate Authority | `site2-vpn-ca` |
+| Key type | RSA, 2048 |
+| Digest Algorithm | SHA256 |
+| Lifetime | 398 |
+| Common Name | `s2s-site1-client` |
+| Certificate Type | User Certificate |
+
+**Create the OpenVPN server:**
+
+Navigate to: **VPN → OpenVPN → Servers → Add**
+
+| Field | Value |
+|---|---|
+| Server mode | Peer to Peer (SSL/TLS) |
+| Protocol | UDP on IPv4 only |
+| Interface | WAN |
+| Local port | 1195 |
+| Description | `S2S Site1-Site2` |
+| TLS Configuration | ✅ Use a TLS Key (auto-generate) |
+| Peer Certificate Authority | `site2-vpn-ca` |
+| Server certificate | `s2s-site2-server` |
+| DH Parameter Length | 2048 bit |
+| Auth digest algorithm | SHA256 |
+| IPv4 Tunnel Network | `172.16.0.0/30` |
+| IPv4 Local networks | `192.168.1.0/24, 192.168.10.0/24, 192.168.20.0/24, 192.168.100.0/24` |
+| IPv4 Remote networks | `10.0.10.0/24, 10.0.20.0/24` |
+
+> `192.168.100.0/24` must be included in Local Networks so S1-FW learns the return route for Admin VPN client traffic.
+
+**Export credentials for Site 1:**
+
+The Client Export Utility does not support Peer-to-Peer servers. Export manually:
+
+1. **System → Cert. Manager → CAs** → export `site2-vpn-ca` certificate → save as `site2-vpn-ca.crt`
+2. **System → Cert. Manager → Certificates** → export `s2s-site1-client` certificate and private key → save as `s2s-site1-client.crt` and `s2s-site1-client.key`
+3. **VPN → OpenVPN → Servers → Edit** (port 1195) → copy the auto-generated TLS Key
+
+Assemble the `.ovpn` file:
+
+```
+client
+dev tun
+proto udp4
+remote 5.196.45.7 1195
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+connect-retry 5
+connect-retry-max infinite
+verb 3
+
+<ca>
+... paste site2-vpn-ca.crt contents ...
+</ca>
+
+<cert>
+... paste s2s-site1-client.crt contents ...
+</cert>
+
+<key>
+... paste s2s-site1-client.key contents ...
+</key>
+
+<tls-auth>
+... paste TLS static key ...
+</tls-auth>
+key-direction 1
+```
+
+Store this file securely. It will be used in Phase 3A.
+
+#### 2A.10 Initial S2-FW Firewall Rules (Minimal — Enough to Continue Build)
+
+Apply the minimal rules needed to continue the build. Full hardening happens in Phase 5.
+
+**WAN rules** (Firewall → Rules → WAN):
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Block | any | * | * | * | [EMERGENCY] Kill switch (disabled by default) |
+| 2 | Pass | UDP | `5.196.50.51` | WAN address | 1195 | S2S VPN from Site 1 |
+| 3 | Pass | UDP | any | WAN address | 1194 | Admin VPN clients |
+| 4 | Block | any | * | * | * | Block all other WAN |
+
+**OpenVPN rules** (Firewall → Rules → OpenVPN):
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Pass | any | any | any | any | Allow VPN traffic (temporary — will be tightened in Phase 5) |
+
+#### 2A.11 DNS Resolver Setup
+
+Navigate to: **Services → DNS Resolver → General Settings**
+
+| Option | Value |
+|---|---|
+| Enable DNS Resolver | ✅ |
+| Network Interfaces | All |
+| Outgoing Network Interfaces | All |
+| DNSSEC | ✅ |
+| Register DHCP leases | ✅ |
+| Register DHCP static mappings | ✅ |
+| Register OpenVPN clients | ✅ |
+
+**Host Overrides** (Services → DNS Resolver → Host Overrides):
+
+| Host | Domain | IP | Description |
+|---|---|---|---|
+| `bastion` | `site2.internal` | `192.168.10.10` | Bastion VM |
+| `ops` | `site2.internal` | `192.168.20.1` | Monitoring / IPAM VM |
+| `firewall` | `site2.internal` | `192.168.1.254` | pfSense S2-FW |
+
+#### 2A.12 DHCP Server Setup
+
+Navigate to: **Services → DHCP Server**
+
+**OPT1 (VLAN 10 — DMZ):**
+
+| Field | Value |
+|---|---|
+| Enable | ✅ |
+| Range | `192.168.10.100` – `192.168.10.200` |
+| Gateway | `192.168.10.1` |
+| DNS Server | `192.168.10.1` |
+| Domain Name | `site2.internal` |
+
+**OPT2 (VLAN 20 — Monitoring):**
+
+| Field | Value |
+|---|---|
+| Enable | ✅ |
+| Range | `192.168.20.100` – `192.168.20.200` |
+| Gateway | `192.168.20.254` |
+| DNS Server | `192.168.20.254` |
+| Domain Name | `site2.internal` |
+
+> All hosts use static IPs via Netplan. DHCP pools are reserved for future use.
+
+---
+
+### 2B — S2-JS (Bastion VM)
+
+#### 2B.1 Create the VM in Proxmox
+
+| Setting | Value |
+|---|---|
+| Name | `S2-JS` |
+| ISO | Ubuntu 24.04 Server |
+| CPU | 1 vCPU |
+| RAM | 1 GB |
+| Disk | 16 GB |
+| NIC | `vmbr137` (LAN trunk), Model: VirtIO |
+
+Install Ubuntu with a minimal profile.
+
+#### 2B.2 Configure Networking
+
+Edit `/etc/netplan/50-cloud-init.yaml`:
+
+```yaml
+network:
+  version: 2
+  ethernets:
+    enp6s18:
+      dhcp4: false
+  vlans:
+    enp6s18.10:
+      id: 10
+      link: enp6s18
+      addresses: [192.168.10.10/24]
+      nameservers:
+        addresses: [192.168.10.1, 8.8.8.8]
+        search: [site2.internal]
+      routes:
+        - to: default
+          via: 192.168.10.1
+```
+
+> Do **not** assign an IP directly on `enp6s18` — leave it without an address, just up.
+
+Apply:
+
+```bash
+sudo netplan apply
+```
+
+Configure systemd-resolved — edit `/etc/systemd/resolved.conf`:
+
+```ini
+[Resolve]
+DNS=192.168.10.1
+FallbackDNS=8.8.8.8
+```
+
+```bash
+sudo systemctl restart systemd-resolved
+```
+
+#### 2B.3 Add Static Route to Site 1
+
+The bastion needs a route to reach Site 1 networks through the tunnel:
+
+```bash
+sudo ip route add 10.0.0.0/8 via 192.168.10.1
+```
+
+Make persistent by adding to the netplan config under the VLAN interface:
+
+```yaml
+      routes:
+        - to: default
+          via: 192.168.10.1
+        - to: 10.0.0.0/8
+          via: 192.168.10.1
+```
+
+```bash
+sudo netplan apply
+```
+
+#### 2B.4 Verify Connectivity
+
+```bash
+ping -c 2 192.168.10.1     # pfSense OPT1 gateway
+ping -c 2 google.com        # Internet via pfSense
+```
+
+> SSH hardening and access configuration happen in Phase 6, after the full network is up.
+
+---
+
+### 2C — S2-MT (Monitoring VM)
+
+#### 2C.1 Create the VM in Proxmox
+
+| Setting | Value |
+|---|---|
+| Name | `S2-MT` |
+| ISO | Ubuntu 24.04 Server |
+| CPU | 2 vCPU |
+| RAM | 2–4 GB |
+| Disk | 32 GB |
+| NIC | `vmbr137` (LAN trunk), Model: VirtIO |
+
+Install Ubuntu with a minimal profile.
+
+#### 2C.2 Configure Networking
+
+Edit `/etc/netplan/50-cloud-init.yaml`:
+
+```yaml
+network:
+  version: 2
+  ethernets:
+    enp6s18:
+      dhcp4: false
+  vlans:
+    enp6s18.20:
+      id: 20
+      link: enp6s18
+      addresses: [192.168.20.1/24]
+      nameservers:
+        addresses: [192.168.20.254, 8.8.8.8]
+        search: [site2.internal]
+      routes:
+        - to: default
+          via: 192.168.20.254
+```
+
+Apply:
+
+```bash
+sudo netplan apply
+```
+
+Configure systemd-resolved — edit `/etc/systemd/resolved.conf`:
+
+```ini
+[Resolve]
+DNS=192.168.20.254
+FallbackDNS=8.8.8.8
+```
+
+```bash
+sudo systemctl restart systemd-resolved
+```
+
+#### 2C.3 Verify Connectivity
+
+```bash
+ping -c 2 192.168.20.254    # pfSense OPT2 gateway
+ping -c 2 google.com         # Internet via pfSense
+```
+
+---
+
+## Phase 3 — Site 1 Core
+
+### 3A — S1-FW (pfSense Firewall + VPN Client)
+
+#### 3A.1 Create the VM in Proxmox
+
+| Setting | Value |
+|---|---|
+| Name | `S1-FW` |
+| ISO | pfSense ISO |
+| CPU | 2 vCPU |
+| RAM | 2 GB |
+| Disk | 16 GB |
+| NIC 1 | `vmbr0` (WAN), Model: VirtIO |
+
+> Site 1 uses a single NIC. pfSense handles VLAN trunking on the same interface as WAN (`vtnet0`).
+
+Install pfSense. After first boot:
+
+#### 3A.2 Assign Interface
+
+| Interface | Assignment |
+|---|---|
+| WAN | `vtnet0` |
+
+#### 3A.3 Configure WAN
+
+Navigate to: **Interfaces → WAN**
+
+| Field | Value |
+|---|---|
+| IPv4 Configuration | Static IPv4 |
+| IPv4 Address | `5.196.50.51` (with correct mask) |
+| IPv4 Gateway | WAN gateway provided by hosting |
+
+#### 3A.4 Create VLANs
+
+Navigate to: **Interfaces → Assignments → VLANs**
+
+| VLAN ID | Parent Interface | Description |
+|---|---|---|
+| 10 | `vtnet0` (LAN) | SERVERS |
+| 20 | `vtnet0` (LAN) | DATABASE |
+
+Navigate to: **Interfaces → Assignments** and assign:
+
+- VLAN 10 → OPT1
+- VLAN 20 → OPT2
+
+#### 3A.5 Configure VLAN Interfaces
+
+**OPT1 (VLAN 10 — Servers):**
+
+- Enable: ✅
+- Static IPv4: `10.0.10.254/24`
+- No upstream gateway
+
+**OPT2 (VLAN 20 — Database):**
+
+- Enable: ✅
+- Static IPv4: `10.0.20.254/24`
+- No upstream gateway
+
+#### 3A.6 Import Certificates & Configure VPN Client
+
+**Import the CA:**
+
+Navigate to: **System → Cert. Manager → CAs → Add**
+
+| Field | Value |
+|---|---|
+| Method | Import an existing Certificate Authority |
+| Descriptive name | `site2-vpn-ca` |
+| Certificate data | Paste contents of `site2-vpn-ca.crt` (from Phase 2A.9) |
+
+**Import the client certificate:**
+
+Navigate to: **System → Cert. Manager → Certificates → Add**
+
+| Field | Value |
+|---|---|
+| Method | Import an existing Certificate |
+| Descriptive name | `s2s-site1-client` |
+| Certificate data | Paste contents of `s2s-site1-client.crt` |
+| Private key data | Paste contents of `s2s-site1-client.key` |
+
+**Configure the OpenVPN client:**
+
+Navigate to: **VPN → OpenVPN → Clients → Add**
+
+| Field | Value |
+|---|---|
+| Server mode | Peer to Peer (SSL/TLS) |
+| Protocol | UDP on IPv4 only |
+| Interface | WAN |
+| Server host | `5.196.45.7` |
+| Server port | 1195 |
+| Description | `S2S Site1-Site2` |
+| TLS Configuration | ✅ Use a TLS Key — ❌ uncheck "Automatically generate" |
+| TLS Key | Paste the static key from the `.ovpn` file |
+| Peer Certificate Authority | `site2-vpn-ca` |
+| Client certificate | `s2s-site1-client` |
+| Data Encryption Algorithms | AES-256-GCM |
+| Auth digest algorithm | SHA256 |
+| IPv4 Tunnel Network | `172.16.0.0/30` |
+| IPv4 Remote networks | `192.168.1.0/24, 192.168.10.0/24, 192.168.20.0/24, 192.168.100.0/24` |
+
+Save.
+
+#### 3A.7 Initial S1-FW Firewall Rules
+
+**WAN rules:**
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Block | any | * | * | * | [EMERGENCY] Kill switch (disabled by default) |
+| 2 | Pass | UDP | `5.196.45.7` | WAN address | 1195 | S2S VPN from S2-FW |
+| 3 | Block | any | * | * | * | Block all other WAN |
+
+**OpenVPN rules (temporary — tightened in Phase 5):**
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Pass | any | any | any | any | Allow tunnel traffic (temporary) |
+
+#### 3A.8 DNS Resolver Setup
+
+Navigate to: **Services → DNS Resolver → General Settings**
+
+| Option | Value |
+|---|---|
+| Enable DNS Resolver | ✅ |
+| Network Interfaces | All |
+| Outgoing Network Interfaces | All |
+| DNSSEC | ✅ |
+| Register DHCP leases | ✅ |
+| Register DHCP static mappings | ✅ |
+| DNS Query Forwarding | ❌ **(must be disabled for Domain Overrides)** |
+
+**Host Overrides** (Services → DNS Resolver → Host Overrides):
+
+| Host | Domain | IP | Description |
+|---|---|---|---|
+| `app` | `site1.internal` | `10.0.10.1` | App Server |
+| `db` | `site1.internal` | `10.0.20.1` | Database Server |
+| `firewall` | `site1.internal` | `10.0.10.254` | pfSense S1-FW |
+
+#### 3A.9 DHCP Server Setup
+
+**OPT1 (VLAN 10 — Servers):**
+
+| Field | Value |
+|---|---|
+| Enable | ✅ |
+| Range | `10.0.10.100` – `10.0.10.200` |
+| Gateway | `10.0.10.254` |
+| DNS Server | `10.0.10.254` |
+| Domain Name | `site1.internal` |
+
+**OPT2 (VLAN 20 — Database):**
+
+| Field | Value |
+|---|---|
+| Enable | ✅ |
+| Range | `10.0.20.100` – `10.0.20.200` |
+| Gateway | `10.0.20.254` |
+| DNS Server | `10.0.20.254` |
+| Domain Name | `site1.internal` |
+
+#### 3A.10 Verify VPN Tunnel
+
+Navigate to: **Status → OpenVPN**
+
+The client `S2S Site1-Site2` should show **Connected** with a valid virtual address (`172.16.0.2`).
+
+If status shows "Waiting for response from peer":
+
+1. Restart OpenVPN on Site 1: **Status → OpenVPN** → click restart
+2. Restart OpenVPN on Site 2: same
+3. Verify WAN firewall rules allow UDP 1195 on both sides
+
+```
+ping 172.16.0.1    # from S1-FW — should reach S2-FW tunnel endpoint
+```
+
+---
+
+### 3B — S1-APP (Application Server)
+
+#### 3B.1 Create the VM in Proxmox
+
+| Setting | Value |
+|---|---|
+| Name | `S1-APP` |
+| ISO | Ubuntu 24.04 Server |
+| CPU | 2 vCPU |
+| RAM | 2–4 GB |
+| Disk | 32 GB |
+| NIC | Proxmox LAN bridge (`vmbr0` trunk), Model: VirtIO |
+
+Install Ubuntu with a minimal profile.
+
+#### 3B.2 Configure Networking
+
+Edit `/etc/netplan/00-installer-config.yaml`:
+
+```yaml
+network:
+  version: 2
+  ethernets:
+    enp6s18:
+      dhcp4: false
+  vlans:
+    enp6s18.10:
+      id: 10
+      link: enp6s18
+      addresses:
+        - 10.0.10.1/24
+      nameservers:
+        addresses:
+          - 10.0.10.254
+          - 8.8.8.8
+        search:
+          - site1.internal
+      routes:
+        - to: default
+          via: 10.0.10.254
+```
+
+> Do **not** assign an IP on `enp6s18`. The VLAN sub-interface handles all tagged traffic.
+
+Apply:
+
+```bash
+sudo netplan apply
+```
+
+Configure systemd-resolved — edit `/etc/systemd/resolved.conf`:
+
+```ini
+[Resolve]
+DNS=10.0.10.254
+FallbackDNS=8.8.8.8
+```
+
+```bash
+sudo systemctl restart systemd-resolved
+```
+
+Verify:
+
+```bash
+ip a                 # enp6s18.10 should show 10.0.10.1/24
+ip route             # default via 10.0.10.254
+resolvectl status    # Current DNS should be 10.0.10.254
+ping -c 2 10.0.10.254
+ping -c 2 google.com
+```
+
+---
+
+### 3C — S1-DB (Database Server)
+
+#### 3C.1 Create the VM in Proxmox
+
+| Setting | Value |
+|---|---|
+| Name | `S1-DB` |
+| ISO | Ubuntu 24.04 Server |
+| CPU | 2 vCPU |
+| RAM | 2–4 GB |
+| Disk | 32+ GB |
+| NIC | Proxmox LAN bridge (`vmbr0` trunk), Model: VirtIO |
+
+Install Ubuntu with a minimal profile.
+
+#### 3C.2 Configure Networking
+
+Edit `/etc/netplan/50-cloud-init.yaml`:
+
+```yaml
+network:
+  version: 2
+  ethernets:
+    enp6s18:
+      dhcp4: false
+  vlans:
+    enp6s18.20:
+      id: 20
+      link: enp6s18
+      addresses:
+        - 10.0.20.1/24
+      nameservers:
+        addresses:
+          - 10.0.20.254
+          - 8.8.8.8
+        search:
+          - site1.internal
+      routes:
+        - to: default
+          via: 10.0.20.254
+```
+
+Apply:
+
+```bash
+sudo netplan apply
+```
+
+Configure systemd-resolved — edit `/etc/systemd/resolved.conf`:
+
+```ini
+[Resolve]
+DNS=10.0.20.254
+FallbackDNS=8.8.8.8
+```
+
+```bash
+sudo systemctl restart systemd-resolved
+```
+
+Verify:
+
+```bash
+ip a                 # enp6s18.20 should show 10.0.20.1/24
+ip route             # default via 10.0.20.254
+ping -c 2 10.0.20.254
+ping -c 2 google.com
+```
+
+> If any VM shows `NO-CARRIER` after config changes, a full VM reboot via the Proxmox UI resolves it.
+
+---
+
+## Phase 4 — Inter-Site Connectivity
+
+At this point, both pfSense instances are running and the VPN tunnel should be established. This phase ensures traffic can flow correctly between sites.
+
+### 4A — Verify and Configure Inter-Site Routing
+
+**On S2-FW (VPN → OpenVPN → Servers → edit port 1195), confirm:**
+
+| Field | Value |
+|---|---|
+| IPv4 Local networks | `192.168.1.0/24, 192.168.10.0/24, 192.168.20.0/24, 192.168.100.0/24` |
+| IPv4 Remote networks | `10.0.10.0/24, 10.0.20.0/24` |
+
+**On S1-FW (VPN → OpenVPN → Clients → edit), confirm:**
+
+| Field | Value |
+|---|---|
+| IPv4 Remote networks | `192.168.1.0/24, 192.168.10.0/24, 192.168.20.0/24, 192.168.100.0/24` |
+
+After saving any changes, restart the OpenVPN client on Site 1: **Status → OpenVPN → restart**.
+
+**Verify routes on S1-FW** (Diagnostics → Routes):
+
+| Destination | Gateway | Interface |
+|---|---|---|
+| `192.168.10.0/24` | `172.16.0.1` | ovpnc1 |
+| `192.168.20.0/24` | `172.16.0.1` | ovpnc1 |
+
+**Test cross-site connectivity:**
+
+From S1-DB:
+
+```bash
+ping -c 2 192.168.20.1     # S2-MT via VPN tunnel
+```
+
+Expected: 0% packet loss.
+
+### 4B — Configure Inter-Site DNS Forwarding
+
+**On S1-FW — Domain Override:**
+
+Navigate to: **Services → DNS Resolver → Domain Overrides**
+
+| Domain | Lookup Server | Description |
+|---|---|---|
+| `site2.internal` | `172.16.0.1` | Forward Site 2 queries to S2-FW via tunnel |
+
+**On S2-FW — Domain Override:**
+
+Navigate to: **Services → DNS Resolver → Domain Overrides**
+
+| Domain | Lookup Server | Description |
+|---|---|---|
+| `site1.internal` | `172.16.0.2` | Forward Site 1 queries to S1-FW via tunnel |
+
+> DNS Query Forwarding **must be disabled** on both pfSense instances for Domain Overrides to work. If it is enabled, pfSense forwards all queries to upstream DNS and ignores overrides entirely.
+
+**Firewall rules for DNS forwarding on S1-FW (OpenVPN interface):**
+
+Two rules must allow DNS queries to reach S1-FW from Site 2:
+
+| Source | Destination | Port | Description |
+|---|---|---|---|
+| `192.168.0.0/16` | This Firewall | `53 TCP/UDP` | DNS from Site 2 VMs via tunnel |
+| `172.16.0.0/30` | This Firewall | `53 TCP/UDP` | DNS from S2-FW resolver via tunnel |
+
+> The second rule is critical — when S2-FW processes a Domain Override, the query originates from `172.16.0.1` (the tunnel IP), not from a VM IP.
+
+**Verify DNS forwarding:**
+
+From S2-JS (bastion):
+
+```bash
+nslookup app.site1.internal 192.168.10.1      # → 10.0.10.1
+nslookup db.site1.internal 192.168.10.1       # → 10.0.20.1
+```
+
+From S1-APP:
+
+```bash
+nslookup bastion.site2.internal 10.0.10.254   # → 192.168.10.10
+nslookup ops.site2.internal 10.0.10.254       # → 192.168.20.1
+```
+
+---
+
+## Phase 5 — Firewall Hardening (Both Sites)
+
+Replace the temporary "allow all" OpenVPN rules with least-privilege rules. All interfaces follow deny-by-default with an explicit `Block all` rule at the bottom.
+
+> pfSense is a stateful firewall — rules only need to allow the initiating direction. Return traffic is automatically permitted.
+
+> **Rule ordering is critical.** Block rules for direct SSH must appear **before** broader inter-site allow rules.
+
+### 5.1 Site 2 Firewall — Full Rule Set
+
+**Firewall Alias** (Firewall → Aliases → Ports):
+
+| Name | Type | Ports | Description |
+|---|---|---|---|
+| HTTPS_HTTP | Port | 80, 443 | HTTP and HTTPS ports |
+
+**WAN Rules** (Firewall → Rules → WAN):
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Block | any | * | * | * | [EMERGENCY] Kill switch (disabled) |
+| 2 | Pass | UDP | `5.196.50.51` | WAN address | 1195 | S2S VPN from S1-FW |
+| 3 | Pass | UDP | any | WAN address | 1194 | Admin VPN clients |
+| 4 | Block | any | * | * | * | Block all other WAN |
+
+**LAN Rules** (Firewall → Rules → LAN):
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Pass | any | * | LAN address | 443, 80 | Anti-Lockout Rule (system) |
+| 2 | Pass | TCP/UDP | `192.168.1.0/24` | This Firewall | 53 | DNS from LAN |
+| 3 | Block | any | * | * | * | Block all other LAN |
+
+**OPT1 Rules (VLAN 10 — DMZ / Bastion):**
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Pass | TCP/UDP | `192.168.10.0/24` | any | 53 | DNS |
+| 2 | Pass | TCP | `192.168.10.0/24` | `192.168.20.0/24` | 22 | SSH bastion → Monitoring |
+| 3 | Pass | TCP | `192.168.10.0/24` | `10.0.0.0/8` | 22 | SSH bastion → Site 1 VMs via tunnel |
+| 4 | Pass | TCP | `192.168.10.0/24` | any | HTTPS_HTTP | System updates |
+| 5 | Pass | TCP | `192.168.10.0/24` | `192.168.20.1/32` | 5514 | Syslog to JUNKyard |
+| 6 | Block | any | * | * | * | Block all other DMZ |
+
+**OPT2 Rules (VLAN 20 — Monitoring):**
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Pass | TCP/UDP | `192.168.20.0/24` | any | 53 | DNS |
+| 2 | Pass | ICMP | `192.168.20.0/24` | This Firewall | * | Ping gateway |
+| 3 | Pass | TCP | `192.168.20.0/24` | `10.0.0.0/8` | 22 | SSH Ansible/Terraform → Site 1 |
+| 4 | Pass | TCP | `192.168.20.0/24` | any | HTTPS_HTTP | System updates |
+| 5 | Block | any | * | * | * | Block all other Monitoring |
+
+**OpenVPN Rules** (applies to both VPN instances):
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Pass | TCP | `192.168.100.0/24` | This Firewall | 443 | Admin VPN → pfSense WebUI |
+| 2 | Pass | TCP | `172.16.0.0/30` | This Firewall | 443 | Tunnel → pfSense WebUI |
+| 3 | Block | TCP | `192.168.100.0/24` | `192.168.20.0/24` | 22 | Block direct SSH Admin → Monitoring |
+| 4 | Pass | TCP | `192.168.100.0/24` | `192.168.10.0/24` | 22 | Admin VPN → bastion SSH |
+| 5 | Pass | TCP/UDP | `10.0.0.0/8` | `192.168.0.0/16` | * | Inter-site: S1 → S2 via tunnel |
+| 6 | Pass | TCP/UDP | `172.16.0.0/30` | `192.168.20.1/32` | 5514 | Syslog S1-FW → JUNKyard |
+| 7 | Pass | TCP | `192.168.100.0/24` | `10.0.0.0/8` | 443 | Admin VPN → S1 pfSense WebUI |
+| 8 | Block | any | * | * | * | Block all other tunnel traffic |
+
+---
+
+### 5.2 Site 1 Firewall — Full Rule Set
+
+**Firewall Alias** (Firewall → Aliases → Ports):
+
+| Name | Type | Ports | Description |
+|---|---|---|---|
+| HTTPS_HTTP | Port | 80, 443 | HTTP and HTTPS ports |
+
+**WAN Rules:**
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Block | any | * | * | * | [EMERGENCY] Kill switch (disabled) |
+| 2 | Pass | UDP | `5.196.45.7` | WAN address | 1195 | S2S VPN from S2-FW |
+| 3 | Block | any | * | * | * | Block all other WAN |
+
+**LAN Rules:**
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Pass | TCP | `10.0.1.0/24` | This Firewall | 443 | WebUI from LAN |
+| 2 | Pass | TCP/UDP | `10.0.1.0/24` | This Firewall | 53 | DNS from LAN |
+| 3 | Block | any | * | * | * | Block all other LAN |
+
+**OPT1 Rules (VLAN 10 — Servers / S1-APP):**
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Pass | TCP/UDP | `10.0.10.0/24` | This Firewall | 53 | DNS |
+| 2 | Pass | ICMP | `10.0.10.0/24` | This Firewall | * | Ping gateway |
+| 3 | Pass | TCP | `10.0.10.0/24` | `10.0.20.0/24` | 5432 | App → Database (PostgreSQL) |
+| 4 | Pass | TCP | `10.0.10.0/24` | `192.168.20.0/24` | * | Syslog to S2-MT |
+| 5 | Pass | TCP | `10.0.10.0/24` | any | HTTPS_HTTP | System updates |
+| 6 | Block | any | * | * | * | Block all other OPT1 |
+
+**OPT2 Rules (VLAN 20 — Database / S1-DB):**
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Pass | TCP | `10.0.10.0/24` | `10.0.20.0/24` | 5432 | App → Database (inbound) |
+| 2 | Pass | TCP/UDP | `10.0.20.0/24` | This Firewall | 53 | DNS |
+| 3 | Pass | ICMP | `10.0.20.0/24` | This Firewall | * | Ping gateway |
+| 4 | Pass | TCP | `10.0.20.0/24` | `192.168.20.1/32` | 5514 | Syslog to JUNKyard |
+| 5 | Pass | TCP | `10.0.20.0/24` | any | HTTPS_HTTP | System updates |
+| 6 | Block | any | * | * | * | Block all other OPT2 |
+
+**OpenVPN Rules:**
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+|---|---|---|---|---|---|---|
+| 1 | Pass | TCP | `172.16.0.0/30` | This Firewall | 443 | Tunnel → pfSense WebUI |
+| 2 | Pass | TCP | `192.168.100.0/24` | This Firewall | 443 | Admin VPN → pfSense WebUI |
+| 3 | Block | TCP | `192.168.100.0/24` | `10.0.10.0/24` | 22 | Block direct SSH Admin → S1-APP |
+| 4 | Block | TCP | `192.168.100.0/24` | `10.0.20.0/24` | 22 | Block direct SSH Admin → S1-DB |
+| 5 | Pass | TCP | `192.168.10.10/32` | `10.0.0.0/8` | 22 | Bastion SSH → Site 1 VMs |
+| 6 | Pass | TCP/UDP | `192.168.0.0/16` | `10.0.0.0/8` | * | Inter-site: S2 → S1 via tunnel |
+| 7 | Pass | TCP/UDP | `172.16.0.0/30` | `192.168.20.1/32` | 5514 | Syslog S1-FW → JUNKyard |
+| 8 | Pass | TCP/UDP | `192.168.0.0/16` | This Firewall | 53 | DNS from Site 2 via tunnel |
+| 9 | Pass | TCP/UDP | `172.16.0.0/30` | This Firewall | 53 | DNS from S2-FW resolver via tunnel |
+| 10 | Block | any | * | * | * | Block all other tunnel traffic |
+
+> **Rule ordering matters.** The SSH blocks (#3, #4) must appear before the inter-site allow (#6). All SSH to Site 1 must pass through the bastion.
+
+---
+
+## Phase 6 — Bastion — SSH Hardening & Access
+
+### 6.1 SSH Daemon Hardening
+
+On S2-JS, edit `/etc/ssh/sshd_config` (or manage via Ansible):
+
+**Authentication & Access Control:**
+
+```
+PermitRootLogin no
+PasswordAuthentication no
+PubkeyAuthentication yes
+AllowUsers <explicit list of usernames>
+MaxAuthTries 3
+LoginGraceTime 30
+PerSourceMaxStartups 1
+```
+
+**Encryption — only modern algorithms:**
+
+```
+KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
+```
+
+**Session Management:**
+
+```
+ClientAliveInterval 300
+ClientAliveCountMax 2
+X11Forwarding no
+AllowTcpForwarding yes
+LogLevel VERBOSE
+```
+
+Remove the weak ECDSA host key:
+
+```bash
+sudo rm -f /etc/ssh/ssh_host_ecdsa_key /etc/ssh/ssh_host_ecdsa_key.pub
+sudo systemctl restart sshd
+```
+
+Validate with ssh-audit:
+
+```bash
+ssh-audit --skip-rate-test 192.168.10.10
+```
+
+Target: no `[fail]`, no `[warn]`.
+
+### 6.2 Create User Accounts on the Bastion
+
+For each team member:
+
+```bash
+sudo useradd -m -s /bin/bash <username>
+sudo mkdir -p /home/<username>/.ssh
+sudo chmod 700 /home/<username>/.ssh
+echo "<user's public key>" | sudo tee /home/<username>/.ssh/authorized_keys
+sudo chmod 600 /home/<username>/.ssh/authorized_keys
+sudo chown -R <username>:<username> /home/<username>/.ssh
+```
+
+Add usernames to the `AllowUsers` directive in `sshd_config` and reload:
+
+```bash
+sudo systemctl reload sshd
+```
+
+### 6.3 Configure SSH Jump Targets on the Bastion
+
+For each user, create `~/.ssh/config` on the bastion with their authorized targets:
+
+```
+Host s1-app
+    HostName 10.0.10.1
+    User <username>
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+
+Host s1-db
+    HostName 10.0.20.1
+    User <username>
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+
+Host s2-mt
+    HostName 192.168.20.1
+    User <username>
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+```
+
+Deploy the user's SSH public key to each target VM they are authorized to access:
+
+```bash
+# On each target VM (s1-app, s1-db, s2-mt):
+sudo useradd -m -s /bin/bash <username>
+sudo mkdir -p /home/<username>/.ssh
+echo "<user's public key>" | sudo tee /home/<username>/.ssh/authorized_keys
+sudo chmod 700 /home/<username>/.ssh
+sudo chmod 600 /home/<username>/.ssh/authorized_keys
+sudo chown -R <username>:<username> /home/<username>/.ssh
+```
+
+### 6.4 Admin Workstation SSH Config
+
+Each admin adds these entries to their **local** `~/.ssh/config`:
+
+```
+Host bastion
+    HostName 192.168.10.10
+    User <username>
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+
+Host s1-app
+    HostName 10.0.10.1
+    User <username>
+    ProxyJump bastion
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+
+Host s1-db
+    HostName 10.0.20.1
+    User <username>
+    ProxyJump bastion
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+
+Host s2-mt
+    HostName 192.168.20.1
+    User <username>
+    ProxyJump bastion
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+```
+
+**Connection workflow:**
+
+1. Connect to Admin VPN (import `.ovpn`, connect to `5.196.45.7:1194`)
+2. `ssh bastion` — connects to the bastion
+3. `ssh s1-app` — connects to App Server via bastion (ProxyJump)
+
+---
+
+## Phase 7 — Observability — JUNKyard
+
+JUNKyard is a Go-based log aggregation system deployed on S2-MT. It collects syslog from all VMs across both sites.
+
+### 7.1 Deploy JUNKyard on S2-MT
+
+SSH into S2-MT (via bastion):
+
+```bash
+ssh s2-mt
+```
+
+Install Go (if not present):
+
+```bash
+sudo apt update && sudo apt install -y golang-go
+```
+
+Clone and build:
+
+```bash
+git clone https://github.com/mr-andrej/junkyard.git
+cd junkyard
+go build -o bin/junkyard-server ./cmd/junkyard-server
+```
+
+Deploy using the provided script:
+
+```bash
+sudo bash scripts/deploy-s2-mt.sh
+```
+
+Verify:
+
+```bash
+sudo systemctl status junkyard.service
+junk health
+```
+
+JUNKyard listens on:
+
+- TCP port `5514` — for rsyslog (Linux VMs)
+- UDP port `5514` — for pfSense syslog
+- HTTP port `8080` — Web UI and REST API
+
+### 7.2 Configure Log Forwarding — Linux VMs
+
+On **each Linux VM** (S1-APP, S1-DB, S2-JS):
+
+```bash
+sudo tee /etc/rsyslog.d/99-junkyard.conf > /dev/null <<'EOF'
+*.* @@192.168.20.1:5514
+EOF
+
+sudo systemctl restart rsyslog
+```
+
+Verify:
+
+```bash
+sudo netstat -tn | grep 5514
+# Should show ESTABLISHED
+```
+
+> The double `@@` means TCP. A single `@` would use UDP.
+
+### 7.3 Configure Log Forwarding — pfSense VMs
+
+On **each pfSense** (S1-FW, S2-FW):
+
+Navigate to: **Status → System Logs → Settings → Remote Logging**
+
+| Field | Value |
+|---|---|
+| Enable Remote Logging | ✅ |
+| Remote log servers | `192.168.20.1:5514` |
+| Remote Syslog Contents | ✅ Everything (or at minimum: System Events, Firewall Events, General Authentication Events) |
+
+Save.
+
+> pfSense always sends syslog over UDP regardless of port. JUNKyard's UDP listener handles this natively.
+
+### 7.4 Firewall Rules for Log Forwarding
+
+These rules should already be in place from Phase 5. Verify:
+
+**On S1-FW:**
+
+- OPT1: `10.0.10.0/24 → 192.168.20.0/24` TCP (S1-APP syslog)
+- OPT2: `10.0.20.0/24 → 192.168.20.1/32` TCP 5514 (S1-DB syslog)
+- OpenVPN: `172.16.0.0/30 → 192.168.20.1/32` TCP/UDP 5514 (S1-FW syslog via tunnel)
+
+**On S2-FW:**
+
+- OPT1: `192.168.10.0/24 → 192.168.20.1/32` TCP 5514 (S2-JS syslog)
+- OpenVPN: `172.16.0.0/30 → 192.168.20.1/32` TCP/UDP 5514 (S1-FW tunnel syslog)
+
+### 7.5 Verify Log Collection
+
+Access the Web UI at `http://192.168.20.1:8080` (VPN required).
+
+Check that all 5 sources are reporting:
+
+| Host | Expected |
+|---|---|
+| `s1-app` | ✅ Logs appearing |
+| `s1-db` | ✅ Logs appearing |
+| `s1-fw` | ✅ Logs appearing |
+| `s2-fw` | ✅ Logs appearing |
+| `s2-js` | ✅ Logs appearing |
+
+CLI verification from S2-MT:
+
+```bash
+junk logs --host s1-app --limit 5
+junk logs --host s2-js --source sshd --limit 10
+```
+
+---
+
+## Phase 8 — IPAM — NetBox
+
+> **Note:** This section is a placeholder. The full NetBox deployment and population procedures are documented in the wiki pages "Netbox ‐ IPAM Solution" and "NetBox IPAM: Deployment, Population & Sync". Consult those pages for complete instructions.
+
+NetBox runs on S2-MT (`192.168.20.1`) alongside JUNKyard.
+
+High-level steps:
+
+1. Install NetBox on S2-MT following the official NetBox documentation
+2. Populate the IPAM with all subnets, VLANs, IP addresses, and VM records documented in the Reference sections above
+3. Configure any automated sync between the live infrastructure and NetBox
+4. Access the NetBox UI via VPN at the configured port on `192.168.20.1`
+
+---
+
+## Phase 9 — Application Deployment
+
+> **Note:** Application and database deployment specifics are not covered in the current wiki documentation. This section provides the infrastructure-level prerequisites. Application deployment procedures should be documented separately.
+
+### 9.1 S1-APP — Application Server Prerequisites
+
+The application server is on VLAN 10 (`10.0.10.1`). The firewall allows:
+
+- Outbound TCP 5432 to `10.0.20.0/24` (PostgreSQL on S1-DB)
+- Outbound HTTP/HTTPS for system updates
+- Outbound TCP 5514 to `192.168.20.1` (syslog to JUNKyard)
+- Inbound SSH from bastion (`192.168.10.10`) only
+
+Deploy the application stack according to your application-specific runbook. Ensure it connects to the database at `db.site1.internal` or `10.0.20.1` on port 5432.
+
+### 9.2 S1-DB — Database Server Prerequisites
+
+The database server is on VLAN 20 (`10.0.20.1`). The firewall allows:
+
+- Inbound TCP 5432 from `10.0.10.0/24` only (S1-APP)
+- Outbound HTTP/HTTPS for system updates
+- Outbound TCP 5514 to `192.168.20.1` (syslog to JUNKyard)
+- Inbound SSH from bastion (`192.168.10.10`) only
+
+Install PostgreSQL and configure it to listen on port 5432, accepting connections from the app server subnet.
+
+---
+
+## Phase 10 — Full Validation
+
+Run through these checks to confirm the entire infrastructure is operational.
+
+### 10.1 VPN & Tunnel
+
+- [ ] Admin VPN: connect with `.ovpn` file, receive IP in `192.168.100.0/24`
+- [ ] Site-to-site tunnel: **Status → OpenVPN** shows "Connected" on both S1-FW and S2-FW
+- [ ] Tunnel survives pfSense restart on both sides (auto-reconnect)
+- [ ] VPN encryption: AES-256-GCM / SHA256 confirmed in **Status → OpenVPN**
+
+### 10.2 Firewall & Segmentation
+
+- [ ] WAN: only UDP 1194 and 1195 accepted on S2-FW; only UDP 1195 accepted on S1-FW
+- [ ] Kill switch rules present on both WAN interfaces (disabled by default)
+- [ ] S1-APP can reach S1-DB on TCP 5432
+- [ ] S1-DB **cannot** initiate connections to S1-APP
+- [ ] S2-MT **cannot** reach S2-JS (inter-VLAN blocked)
+- [ ] No direct WAN access from any VM
+
+### 10.3 Bastion & Access Control
+
+- [ ] Admin VPN → bastion SSH: works
+- [ ] Admin VPN → S1-APP direct SSH: **blocked**
+- [ ] Admin VPN → S1-DB direct SSH: **blocked**
+- [ ] Admin VPN → S2-MT direct SSH: **blocked**
+- [ ] Bastion → S1-APP via ProxyJump: works
+- [ ] Bastion → S1-DB via ProxyJump: works
+- [ ] Bastion → S2-MT via ProxyJump: works
+- [ ] Idle sessions disconnect after 10 minutes
+- [ ] `ssh-audit` shows no `[fail]` or `[warn]`
+
+### 10.4 DNS
+
+- [ ] From S1-APP: `nslookup app.site1.internal` → `10.0.10.1`
+- [ ] From S1-APP: `nslookup bastion.site2.internal` → `192.168.10.10` (cross-site)
+- [ ] From S2-JS: `nslookup app.site1.internal` → `10.0.10.1` (cross-site)
+- [ ] From S2-JS: `nslookup ops.site2.internal` → `192.168.20.1`
+- [ ] External DNS (e.g. `google.com`) resolves from all VMs
+
+### 10.5 Observability
+
+- [ ] JUNKyard service running on S2-MT: `sudo systemctl status junkyard.service`
+- [ ] Web UI accessible at `http://192.168.20.1:8080` via VPN
+- [ ] Logs arriving from all 5 sources (s1-app, s1-db, s1-fw, s2-fw, s2-js)
+- [ ] CLI works: `junk logs --host s2-js --source sshd --limit 5`
+
+### 10.6 Application Layer
+
+- [ ] S1-APP application is running and healthy
+- [ ] S1-APP can connect to S1-DB PostgreSQL on port 5432
+- [ ] Application logs appear in JUNKyard
+
+---
+
+## Troubleshooting Quick Reference
+
+| Symptom | Likely Cause | Fix |
+|---|---|---|
+| VPN tunnel shows "Waiting for response from peer" | Firewall blocking UDP 1195, or cert mismatch | Verify WAN rules on both sides; check cert CA matches |
+| VM shows `NO-CARRIER` on interface | Proxmox bridge issue after config change | Full VM reboot via Proxmox UI |
+| `NXDOMAIN` for `*.site1.internal` from Site 2 | Missing Domain Override or Forwarding Mode enabled | Add override on S2-FW; disable DNS Query Forwarding on S1-FW |
+| `NXDOMAIN` for `*.site2.internal` from Site 1 | Missing Domain Override or Forwarding Mode enabled | Add override on S1-FW; disable DNS Query Forwarding on S2-FW |
+| S2-FW resolver can't reach S1-FW DNS | Missing firewall rule for `172.16.0.0/30 → This Firewall:53` | Add rule on S1-FW OpenVPN interface |
+| rsyslog not connecting to JUNKyard | Firewall rule missing or wrong port | Verify TCP 5514 rule exists; check `netstat -tn \| grep 5514` |
+| pfSense syslog not appearing in JUNKyard | JUNKyard not listening on UDP | Verify JUNKyard has UDP listener on 5514 (custom build required) |
+| SSH to bastion times out | Not connected to Admin VPN, or firewall rule missing | Connect to VPN first; verify OPT1 rules on S2-FW |
+| Direct SSH to S1-APP works from Admin VPN | Block rules not ordered correctly | Move SSH block rules above the inter-site allow rule |
+| Can ping cross-site but SSH fails | OpenVPN firewall rules missing or too restrictive | Check OpenVPN interface rules for SSH from bastion source IP |
+
+---
+
+## Architecture Notes
+
+- **Max 3 VMs per site.** This is a hard constraint. Role assignment cannot be changed without re-architecture.
+- **Proxmox bridges are NOT VLAN-aware.** VLAN segmentation is enforced by pfSense. Guest VMs must create VLAN sub-interfaces in Netplan to send/receive tagged frames.
+- **Site 2 is the VPN hub.** It must be rebuilt first. Site 1 cannot function without the tunnel.
+- **All SSH must pass through the bastion.** Direct SSH from Admin VPN to any VM (except the bastion itself) is blocked at the firewall.
+- **DNS Forwarding Mode must be disabled.** If enabled on either pfSense, Domain Overrides stop working and inter-site DNS fails.
+- **pfSense sends syslog via UDP** even when a custom port is specified. JUNKyard handles this with a custom UDP listener.
+- The architecture supports horizontal scaling: new sites reuse `/24` per VLAN, `/30` per tunnel, same hub-and-spoke VPN model.
+
+---
+
+**Team PAR_14** | Last updated: June 2026
+
+*T-NSA-810: Deployment and Securing of a Hybrid Infrastructure with Proxmox*
