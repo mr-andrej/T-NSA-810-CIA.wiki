@@ -13,24 +13,50 @@
   | Access | Admin VPN `192.168.100.0/24` → s2_fw → tunnel → `:80` |
   | Code | `ansible/roles/webapp/`, `ansible/playbooks/app.yaml` |
 
+  > **SSH access model:** bastion = pure ProxyJump relay (no standing fleet keys);
+  > per-user accounts + keys distributed from Vault by `managed_vms.yaml` (accountability +
+  > central revocation). Future hardening: an SSH CA issuing short-lived per-user
+  > certificates (pairs with Vault's SSH secrets engine) to remove `authorized_keys` sprawl.
+
   ## 0. Prerequisites (operator laptop, one-time)
 
   | Requirement | How |
   |---|---|
   | Ansible collections | `cd ansible && ansible-galaxy collection install -r requirements.yml` |
-  | `hvac` (Vault lib, on the controller) | Prefer a venv: `python3 -m venv ~/.venvs/ansible && ~/.venvs/ansible/bin/pip install ansible hvac`. Quick alternative (user-scoped): `python3 -m
-  pip install --user --break-system-packages hvac`. **Don't** `apt install python3-hvac` — too old for `community.hashi_vault`. |
   | Vault CA cert | `~/.ansible/vault-ca.crt` ← s2_mt `/etc/ssl/certs/vault-ca.crt` |
   | Vault AppRole secret_id | `~/.ansible/vault-secret-id` (`chmod 600`) — mint per the DB runbook step 1B |
   | Admin VPN | OpenVPN session up (`tun0`) |
+  | SSH access to the VMs | Provisioned centrally by `managed_vms.yaml` — **not** by hand. See "SSH access" below. |
 
   Check Vault: `curl --cacert ~/.ansible/vault-ca.crt https://192.168.20.1:8200/v1/sys/health` → `sealed:false`.
 
-  ## 1. Authorize your laptop key on the app VM (one-time)
+  ## 1. SSH access (provisioned via Ansible)
 
-  ```bash
-  cat ~/.ssh/id_ed25519_NSA.pub | ssh bastion 'ssh <you>@10.0.10.1 "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"'
-  ```
+  VM access is managed centrally: `managed_vms.yaml` creates your personal account on
+  each managed VM (`site1_app`, `site1_db`, `site2_mt`) and installs your authorized key
+  from Vault `secret/infra/ssh/admins/<you>` (with sudo). Ansible then reaches the VM
+  **through the bastion via ProxyJump** (set in the inventory) — the bastion is a pure
+  TCP relay and holds no fleet credentials.
+
+  **If you're a new operator (one-time):**
+
+  1. Store your public keys in Vault (on s2_mt, or via `scripts/vault-populate.sh`):
+     ```bash
+     vault kv put secret/infra/ssh/admins/<you> \
+         pc_public_key='ssh-ed25519 AAAA... you@laptop' \
+         bastion_public_key='ssh-ed25519 AAAA... you@bastion'
+     ```
+     - `pc_public_key` → authorized on the **bastion** (first hop, from your laptop)
+     - `bastion_public_key` → deployed to the **VMs** by `managed_vms.yaml` (final hop)
+  2. Deploy it to the VMs:
+     ```bash
+     cd ansible
+     ansible-playbook playbooks/managed_vms.yaml -e ansible_user=<you>
+     ```
+
+  > *Do not* `cat key >> ~/.ssh/authorized_keys` on a VM by hand — it creates untracked
+  > drift outside Vault/Ansible and isn't centrally revocable. If you bootstrapped a host
+  > that way, fold the key into Vault and re-run `managed_vms.yaml`, then remove the manual entry.
 
   ## 2. Deploy
 
@@ -93,7 +119,6 @@
 
   | Symptom | Fix |
   |---|---|
-  | `No module named 'hvac'` | install hvac for the controller's Python (see prereqs) |
   | `sudo: a password is required` on localhost | vault pre-tasks need `become: false` (already set in `app.yaml`) |
   | `Vault is unavailable …` | `~/.ansible/vault-secret-id` missing (DB runbook step 1B) |
   | `/healthz` fails / DB error | secret mismatch — `app.yaml` and `db.yaml` must read the same `secret/infra/postgresql/app` |
