@@ -27,7 +27,7 @@ Phase 2:  Site 2 — Core (VPN hub, first)
 Phase 3:  Site 1 — Core
     ├── 3A: S1-FW (pfSense — VLANs, S2S VPN client)
     ├── 3B: S1-APP (App Server VM)
-    └── 3C: S1-DB (Database Server VM — MongoDB)
+    └── 3C: S1-DB (Database Server VM — PostgreSQL)
     │
 Phase 4:  Inter-Site Connectivity
     ├── 4A: Site-to-site VPN tunnel verification
@@ -57,7 +57,7 @@ Phase 11: Full Validation
 |---|---|---|---|---|---|
 | S1-FW | 1 | WAN / trunk | WAN: public IP, OPT1: `10.0.10.254`, OPT2: `10.0.20.254` | pfSense firewall + VPN client | — |
 | S1-APP | 1 | VLAN 10 (Servers) | `10.0.10.1` | Application server | `10.0.10.254` |
-| S1-DB | 1 | VLAN 20 (Database) | `10.0.20.1` | Database server (**MongoDB**) | `10.0.20.254` |
+| S1-DB | 1 | VLAN 20 (Database) | `10.0.20.1` | Database server (**PostgreSQL**) | `10.0.20.254` |
 | S2-FW | 2 | WAN / trunk | WAN: `5.196.45.7`, OPT1: `192.168.10.1`, OPT2: `192.168.20.254` | pfSense firewall + VPN hub | — |
 | S2-JS | 2 | VLAN 10 (DMZ) | `192.168.10.10` | Bastion / jump server | `192.168.10.1` |
 | S2-MT | 2 | VLAN 20 (Monitoring) | `192.168.20.1` | Monitoring (JUNKyard), IPAM (NetBox), **Vault**, IaC tools | `192.168.20.254` |
@@ -113,7 +113,7 @@ This runbook covers a **full rebuild from zero**. For partial failures, jump to 
 | **S2-MT VM lost** (Vault + NetBox + JUNKyard gone) | Reprovision VM, restore Vault snapshot, redeploy NetBox + JUNKyard | Phase 2C → Phase 6 → Phase 8 → Phase 9 |
 | **S2-JS bastion lost** | Reprovision, run `playbooks/bastion.yaml` (pulls users from Vault) | Phase 2B → Phase 7 |
 | **S1-APP lost** | Reprovision, redeploy app | Phase 3B → Phase 10 |
-| **S1-DB lost** | Reprovision, restore MongoDB backup | Phase 3C |
+| **S1-DB lost** | Reprovision, restore PostgreSQL backup, redeploy via `db.yaml` | Phase 3C → Phase 10 |
 | **pfSense VM lost** (config XML backup exists) | Reinstall pfSense, import config XML, skip manual UI steps | Phase 2A.1 / 3A.1 + config import |
 | **Vault sealed only** (Vault VM healthy) | Unseal procedure (3 Shamir keys) | See [docs/secret-management/disaster-recovery.md](../secret-management/disaster-recovery.md) scenario 1 |
 | **NetBox DB corrupted** | Restore Postgres dump, no rebuild needed | Restore from `/home/administrator/junkyard/netbox-snapshots/` |
@@ -852,7 +852,7 @@ Navigate to: **Services → DNS Resolver → General Settings**
 | Host | Domain | IP | Description |
 |---|---|---|---|
 | `app` | `site1.internal` | `10.0.10.1` | App Server |
-| `db` | `site1.internal` | `10.0.20.1` | Database Server (MongoDB) |
+| `db` | `site1.internal` | `10.0.20.1` | Database Server (PostgreSQL) |
 | `firewall` | `site1.internal` | `10.0.10.254` | pfSense S1-FW |
 
 #### 3A.9 DHCP Server Setup
@@ -969,7 +969,7 @@ ping -c 2 google.com
 
 ---
 
-### 3C — S1-DB (Database Server — MongoDB)
+### 3C — S1-DB (Database Server — PostgreSQL)
 
 #### 3C.1 Create the VM in Proxmox
 
@@ -1040,7 +1040,7 @@ ping -c 2 google.com
 
 > If any VM shows `NO-CARRIER` after config changes, a full VM reboot via the Proxmox UI resolves it.
 
-> MongoDB itself is installed via the `mongodb` Ansible role in Phase 10.
+> PostgreSQL itself is installed via the `postgresql` Ansible role in Phase 10.
 
 ---
 
@@ -1234,7 +1234,7 @@ Replace the temporary "allow all" OpenVPN rules with least-privilege rules. All 
 |---|---|---|---|---|---|---|
 | 1 | Pass | TCP/UDP | `10.0.10.0/24` | This Firewall | 53 | DNS |
 | 2 | Pass | ICMP | `10.0.10.0/24` | This Firewall | * | Ping gateway |
-| 3 | Pass | TCP | `10.0.10.0/24` | `10.0.20.0/24` | 27017 | App → Database (MongoDB) |
+| 3 | Pass | TCP | `10.0.10.0/24` | `10.0.20.0/24` | 5432 | App → Database (PostgreSQL) |
 | 4 | Pass | TCP | `10.0.10.0/24` | `192.168.20.1/32` | 5514 | Syslog to JUNKyard |
 | 5 | Pass | TCP | `10.0.10.0/24` | `192.168.20.1/32` | 8200 | Vault API |
 | 6 | Pass | TCP | `10.0.10.0/24` | any | HTTPS_HTTP | System updates |
@@ -1244,7 +1244,7 @@ Replace the temporary "allow all" OpenVPN rules with least-privilege rules. All 
 
 | # | Action | Protocol | Source | Destination | Port | Description |
 |---|---|---|---|---|---|---|
-| 1 | Pass | TCP | `10.0.10.0/24` | `10.0.20.0/24` | 27017 | App → Database (inbound, MongoDB) |
+| 1 | Pass | TCP | `10.0.10.0/24` | `10.0.20.0/24` | 5432 | App → Database (inbound, PostgreSQL) |
 | 2 | Pass | TCP/UDP | `10.0.20.0/24` | This Firewall | 53 | DNS |
 | 3 | Pass | ICMP | `10.0.20.0/24` | This Firewall | * | Ping gateway |
 | 4 | Pass | TCP | `10.0.20.0/24` | `192.168.20.1/32` | 5514 | Syslog to JUNKyard |
@@ -1662,7 +1662,7 @@ The setup uses a **hybrid model**: structural data (sites, VLANs, prefixes, pfSe
 |---|---|
 | Host | S2-MT (`192.168.20.1`, VLAN 20) |
 | NetBox version | 4.2 |
-| Database | PostgreSQL (local, for NetBox only — the project DB is MongoDB on S1-DB) |
+| Database | PostgreSQL (local, for NetBox only — the project DB is also PostgreSQL but on S1-DB) |
 | Cache / queue | Redis (local) |
 | WSGI server | Gunicorn (`127.0.0.1:8001`) |
 | Reverse proxy | Nginx (port 80) |
@@ -1863,43 +1863,246 @@ If a device is added in NetBox, it appears automatically in the Ansible inventor
 
 ## Phase 10 — Application Deployment
 
-> The application stack (web service on S1-APP, MongoDB on S1-DB) is provisioned via Ansible roles. Application code itself is deployed via a separate runbook outside this document.
+> **Depends on:** Vault healthy and unsealed (Phase 6), bastion access working (Phase 7), firewall rules in place (Phase 5). The database must be deployed **before** the app — `visitapp` connects to `appdb` on S1-DB.
 
-### 10.1 S1-DB — MongoDB
+### 10.0 Operator Prerequisites (one-time)
 
-Run the database playbook:
+These are needed on your **local machine** (the Ansible control node) before running any app/db playbook:
 
-```bash
-ansible-playbook playbooks/db.yaml
-```
+| Requirement | How |
+|---|---|
+| Ansible collections | `cd ansible && ansible-galaxy collection install -r requirements.yml` |
+| `hvac` Python library | `pip install --user --break-system-packages hvac` (not `apt install python3-hvac` — too old) |
+| Vault CA cert | Copy from S2-MT: `scp s2-mt:/etc/ssl/certs/vault-ca.crt ~/.ansible/vault-ca.crt` |
+| Vault AppRole secret_id | `~/.ansible/vault-secret-id` (`chmod 600`) — see step 10.0B if missing |
+| Admin VPN | OpenVPN session up (`tun0`, `192.168.100.x`) |
+| SSH access to VMs | Provisioned centrally by `managed_vms.yaml` — see step 10.0A |
 
-The `mongodb` role:
-
-1. Installs MongoDB from the official repository
-2. Configures `bindIp` to listen on `10.0.20.1`
-3. Enables authentication (initial root password from `secret/db/mongo.root_password` in Vault)
-4. Creates the application user and database
-5. Enables the `mongod` systemd service
-
-Verify:
+**Verify Vault is reachable before proceeding:**
 
 ```bash
-ssh s1-db
-sudo systemctl status mongod
-mongosh --host 10.0.20.1 -u <app_user> -p
+curl --cacert ~/.ansible/vault-ca.crt https://192.168.20.1:8200/v1/sys/health
+# expect "sealed":false, http 200
 ```
 
-### 10.2 S1-APP — Application Server
+#### 10.0A — SSH Access (provisioned via Ansible — do not hand-edit authorized_keys)
 
-Firewall posture (already in place from Phase 5):
+VM access is managed centrally: `managed_vms.yaml` creates your personal account on each managed VM (`site1_app`, `site1_db`, `site2_mt`) and installs your SSH key from Vault `secret/infra/ssh/admins/<you>`. Ansible reaches VMs through the bastion via ProxyJump.
 
-- Outbound TCP **27017** to `10.0.20.0/24` (MongoDB on S1-DB)
-- Outbound HTTP/HTTPS for system updates
-- Outbound TCP 5514 to `192.168.20.1` (syslog to JUNKyard)
-- Outbound TCP 8200 to `192.168.20.1` (Vault API)
-- Inbound SSH from bastion (`192.168.10.10`) only
+**If you're a new operator (one-time):**
 
-Deploy the application stack according to the application-specific runbook. The app should connect to the database at `db.site1.internal` or `10.0.20.1` on port `27017`, using the credentials stored in `secret/db/mongo.app_user`.
+1. Store your public keys in Vault (on S2-MT or via `scripts/vault-populate.sh`):
+   ```bash
+   vault kv put secret/infra/ssh/admins/<you> \
+       pc_public_key='ssh-ed25519 AAAA... you@laptop' \
+       bastion_public_key='ssh-ed25519 AAAA... you@bastion'
+   ```
+   - `pc_public_key` → authorized on the **bastion** (first hop, from your laptop)
+   - `bastion_public_key` → deployed to the **VMs** by `managed_vms.yaml` (final hop)
+
+2. Deploy to the VMs:
+   ```bash
+   cd ansible
+   ansible-playbook playbooks/managed_vms.yaml -e ansible_user=<you>
+   ```
+
+> **Do not** `cat key >> ~/.ssh/authorized_keys` on a VM by hand — it creates untracked drift outside Vault/Ansible and isn't centrally revocable.
+
+#### 10.0B — Mint an AppRole secret_id (if missing)
+
+On S2-MT (needs `admin-ops` Vault policy):
+
+```bash
+vault write -f -field=secret_id auth/approle/role/ansible-deploy/secret-id
+```
+
+On your laptop:
+
+```bash
+umask 077; printf '%s' '<secret_id>' > ~/.ansible/vault-secret-id; chmod 600 ~/.ansible/vault-secret-id
+```
+
+---
+
+### 10.1 Store the Database Credential in Vault
+
+SSH to S2-MT and write the PostgreSQL app credential:
+
+```bash
+ssh -t bastion 'ssh -t <you>@192.168.20.1'
+export VAULT_ADDR=https://192.168.20.1:8200
+export VAULT_CACERT=/etc/ssl/certs/vault-ca.crt
+unset VAULT_TOKEN
+vault login -method=userpass username=<you>
+vault kv put secret/infra/postgresql/app username=appuser password='<app-password>'
+vault kv get secret/infra/postgresql/app
+exit
+```
+
+| Vault path | Keys |
+|---|---|
+| `secret/infra/postgresql/app` | `username=appuser`, `password=<app-password>` |
+
+> **Hygiene:** `vault login` echoes the token and `kv put password=…` appears in shell history — clear the terminal. For real secrets use `password=-` (stdin). **Never paste Vault tokens or Shamir keys into chat/AI.**
+
+> **Reproducible alternative:** `POSTGRESQL_APP_PASSWORD=… scripts/vault-populate.sh`
+
+---
+
+### 10.2 S1-DB — PostgreSQL
+
+| Item | Value |
+|---|---|
+| Host | S1-DB — `10.0.20.1`, DATABASE VLAN |
+| Database / role | `appdb` / `appuser` |
+| Tables | `healthcheck` (deploy self-test), `visits` (created by the app) |
+| Secret | Vault `secret/infra/postgresql/app` |
+| Allowed clients | `10.0.10.0/24` (S1-APP) + `192.168.10.0/24` (bastion), via `pg_hba.conf` + firewall |
+| Ansible code | `ansible/roles/postgresql/`, `ansible/playbooks/db.yaml` |
+
+**Deploy:**
+
+```bash
+cd ansible
+ansible-playbook playbooks/db.yaml -e ansible_user=<you>
+```
+
+The `postgresql` role:
+
+1. Installs PostgreSQL
+2. Binds to the DATABASE VLAN (`10.0.20.1`)
+3. Opens `pg_hba.conf` to the app + bastion networks (`scram-sha-256`)
+4. Creates `appdb` / `appuser` (password sourced from Vault)
+5. Enriches local logging
+6. Seeds and reads back a `healthcheck` row
+
+**Expected:** `failed=0`; final task prints the healthcheck row.
+
+> Don't use `--check` on the first deploy — `postgresql_db`/`_table` modules will error against a non-existent DB.
+
+**Verify:**
+
+```bash
+ssh bastion 'ssh <you>@10.0.20.1 "sudo -u postgres psql -d appdb -c \"\\dt\""'
+ssh bastion 'ssh <you>@10.0.20.1 "sudo -u postgres psql -d appdb -c \"SELECT * FROM healthcheck;\""'
+```
+
+- [ ] `db.yaml` ran `failed=0`
+- [ ] `healthcheck` row reads back
+- [ ] `10.0.20.1:5432` reachable from the app server, **not** from the Admin VPN directly
+
+---
+
+### 10.3 S1-APP — visitapp (Go Web Application)
+
+| Item | Value |
+|---|---|
+| Host | S1-APP — `10.0.10.1`, SERVERS VLAN |
+| Service | `visitapp` — Go binary, systemd, user `visitapp`, binds `:80` via `CAP_NET_BIND_SERVICE` |
+| Database | PostgreSQL `10.0.20.1:5432`, `appdb` / `appuser` (password from Vault — same secret as 10.2) |
+| Endpoints | `/` (logs visitor IP + UA → `visits` table, shows recent), `/healthz` |
+| Access | Admin VPN `192.168.100.0/24` → S2-FW → tunnel → S1-APP `:80` |
+| Ansible code | `ansible/roles/webapp/`, `ansible/playbooks/app.yaml` |
+
+> **Depends on:** 10.2 completed — `appdb`/`appuser` must exist and the Vault secret `secret/infra/postgresql/app` must be populated. The app reads the **same** secret.
+
+**Deploy:**
+
+```bash
+cd ansible
+ansible-playbook playbooks/app.yaml -e ansible_user=<you>
+```
+
+The `webapp` role:
+
+1. Installs `golang-go`
+2. Copies the Go sources to S1-APP
+3. Builds `visitapp` on the host
+4. Deploys the systemd unit (DB connection URL sourced from Vault)
+5. Starts the service
+6. Asserts `/healthz` → `200`
+
+**Expected:** `failed=0`; final task shows `visitapp /healthz returned 200: ok`.
+
+---
+
+### 10.4 Firewall Rule — Admin VPN → visitapp HTTP
+
+Add this rule on S2-FW to allow Admin VPN clients to reach the web app:
+
+**S2-FW → Firewall → Rules → OpenVPN → Add** (above the final Block-all):
+
+| Field | Value |
+|---|---|
+| Action / Protocol | Pass / TCP |
+| Source | Network — `192.168.100.0/24` |
+| Destination | Network — `10.0.10.0/24` |
+| Destination port | `80` |
+| Description | `App S1 — HTTP depuis Admin VPN` |
+
+→ Save → **Apply Changes**
+
+> **Least privilege:** keep the destination at `10.0.10.0/24:80`, not `10.0.0.0/8` or `any` — a blanket rule would expose PostgreSQL at the network layer.
+
+**Test connectivity:**
+
+```bash
+timeout 6 bash -c 'cat </dev/null >/dev/tcp/10.0.10.1/80' && echo OPEN || echo BLOCKED
+```
+
+---
+
+### 10.5 DNS Verification — app.site1.internal
+
+S1-FW already publishes `app.site1.internal → 10.0.10.1` via Host Overrides (configured in Phase 3A.8). S2-FW forwards the `site1.internal` zone via Domain Override (configured in Phase 4B).
+
+**Verify from Admin VPN:**
+
+```bash
+nslookup app.site1.internal 192.168.100.1
+# expect → 10.0.10.1
+```
+
+If it resolves via the explicit server but not by default, route `.internal` to the tunnel DNS:
+
+```bash
+sudo resolvectl domain tun0 '~site1.internal'
+```
+
+> This is runtime-only. For a durable fix, push `dhcp-option DOMAIN-ROUTE site1.internal` from the OpenVPN server config on S2-FW.
+
+---
+
+### 10.6 Verify End-to-End
+
+```bash
+# From Admin VPN — test the app
+curl -s http://10.0.10.1/ | grep -i "IP address"
+curl -s http://app.site1.internal/
+
+# Verify database writes
+ssh bastion 'ssh <you>@10.0.20.1 "sudo -u postgres psql -d appdb -c \"SELECT id, ip, visited_at FROM visits ORDER BY id DESC LIMIT 5;\""'
+```
+
+- [ ] `app.yaml` ran `failed=0`; `/healthz` → `200`
+- [ ] Refreshing `http://10.0.10.1/` increments the visit count; new rows appear in `appdb.visits`
+- [ ] `http://app.site1.internal/` opens in the browser over the Admin VPN
+- [ ] App is **not** reachable from WAN or from non-VPN networks
+
+### 10.7 Application Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `curl …8200…` → `http=000` | S2-FW missing Admin-VPN→Vault rule (`192.168.100.0/24 → 192.168.20.1:8200`) |
+| `curl …8200…` → curl error 77 | `~/.ansible/vault-ca.crt` missing — copy from S2-MT |
+| `sudo: a password is required` on localhost | Vault pre-tasks need `become: false` (already set in `db.yaml` / `app.yaml`) |
+| `Vault is unavailable …` | `~/.ansible/vault-secret-id` missing — step 10.0B |
+| `UNREACHABLE … publickey` | Your account/key isn't on the VM — add keys to Vault `secret/infra/ssh/admins/<you>` and run `managed_vms.yaml` (don't hand-append). Pass `-e ansible_user=<you>`. |
+| `/healthz` fails / DB error | Secret mismatch — `app.yaml` and `db.yaml` must read the same `secret/infra/postgresql/app` |
+| `http://10.0.10.1/` hangs from VPN | Missing Admin-VPN→S1-APP firewall rule (step 10.4) |
+| `app.site1.internal` → NXDOMAIN | S2-FW: Forwarding Mode OFF, Save+Apply, **restart Unbound** |
+| Resolves via `@192.168.100.1` but not by default | `resolvectl domain tun0 '~site1.internal'` (step 10.5) |
+| PostgreSQL connection refused from S1-APP | `pg_hba.conf` missing `10.0.10.0/24` entry, or PostgreSQL not bound to `10.0.20.1` — check `listen_addresses` in `postgresql.conf` |
 
 ---
 
@@ -1918,7 +2121,7 @@ Run through these checks to confirm the entire infrastructure is operational. Fo
 
 - [ ] WAN: only UDP 1194 and 1195 accepted on S2-FW; only UDP 1195 accepted on S1-FW
 - [ ] Kill switch rules present on both WAN interfaces (disabled by default)
-- [ ] S1-APP can reach S1-DB on TCP **27017**
+- [ ] S1-APP can reach S1-DB on TCP **5432** (PostgreSQL)
 - [ ] S1-DB **cannot** initiate connections to S1-APP
 - [ ] S2-MT **cannot** reach S2-JS (inter-VLAN blocked)
 - [ ] No direct WAN access from any VM
@@ -1970,9 +2173,14 @@ Run through these checks to confirm the entire infrastructure is operational. Fo
 
 ### 11.8 Application Layer
 
-- [ ] S1-APP application is running and healthy
-- [ ] S1-APP can connect to S1-DB MongoDB on port **27017**
-- [ ] Application logs appear in JUNKyard
+- [ ] PostgreSQL running on S1-DB: `sudo systemctl status postgresql`
+- [ ] `appdb` exists with `healthcheck` table: `sudo -u postgres psql -d appdb -c '\dt'`
+- [ ] `visitapp` running on S1-APP: `sudo systemctl status visitapp`
+- [ ] `/healthz` → 200: `curl -s http://10.0.10.1/healthz`
+- [ ] Visit counter increments: refresh `http://10.0.10.1/` and check `appdb.visits` for new rows
+- [ ] `http://app.site1.internal/` resolves and loads over Admin VPN
+- [ ] App is **not** reachable from WAN or non-VPN networks
+- [ ] Application logs appear in JUNKyard (filter by host `s1-app`)
 
 > **Tip:** all of section 11 should also be executable end-to-end via `ansible-playbook playbooks/non_regression.yaml` once that playbook lands. See the project's non-regression test design doc.
 
@@ -1996,7 +2204,7 @@ Run through these checks to confirm the entire infrastructure is operational. Fo
 | Any playbook fails with `approle: failed to validate SecretID` | `secret_id` expired or revoked | Request a new one: `vault write -force -field=secret_id auth/approle/role/ansible-deploy/secret-id` |
 | Vault sealed after S2-MT reboot | Vault always restarts in a sealed state | Run unseal procedure (3 Shamir keys) — see Phase 6.3 |
 | Bastion user missing after `bastion.yaml` run | Pubkey not in Vault under `secret/infra/ssh/admins/<name>` | Add to Vault, re-run playbook |
-| MongoDB connection refused from S1-APP | `bindIp` still `127.0.0.1`, or firewall rule missing | Edit `/etc/mongod.conf` (`bindIp: 10.0.20.1`); verify OPT2 rule allows `10.0.10.0/24 → 10.0.20.0/24:27017` |
+| PostgreSQL connection refused from S1-APP | `listen_addresses` or `pg_hba.conf` misconfigured, or firewall rule missing | Verify `listen_addresses = '10.0.20.1'` in `postgresql.conf`; check `pg_hba.conf` allows `10.0.10.0/24`; verify OPT1 rule allows `10.0.10.0/24 → 10.0.20.0/24:5432` |
 
 ---
 
@@ -2009,7 +2217,7 @@ Run through these checks to confirm the entire infrastructure is operational. Fo
 - **All SSH must pass through the bastion.** Direct SSH from Admin VPN to any VM (except the bastion itself) is blocked at the firewall.
 - **DNS Forwarding Mode must be disabled.** If enabled on either pfSense, Domain Overrides stop working and inter-site DNS fails.
 - **pfSense sends syslog via UDP** even when a custom port is specified. JUNKyard handles this with a custom UDP listener.
-- **Project database is MongoDB** (on S1-DB, port 27017). NetBox uses its own local PostgreSQL — do not confuse the two.
+- **Project database is PostgreSQL** (on S1-DB, port 5432, database `appdb`). The `visitapp` Go web service on S1-APP connects to it. NetBox on S2-MT uses its own separate local PostgreSQL — do not confuse the two.
 - The architecture supports horizontal scaling: new sites reuse `/24` per VLAN, `/30` per tunnel, same hub-and-spoke VPN model. See [`docs/architecture/scalability.md`](scalability.md).
 
 ---
