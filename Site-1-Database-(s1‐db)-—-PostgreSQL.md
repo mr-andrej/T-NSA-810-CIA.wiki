@@ -11,14 +11,18 @@
   | Secret | Vault `secret/infra/postgresql/app` (`username`, `password`) |
   | Allowed clients | `10.0.10.0/24` (app) + `192.168.10.0/24` (bastion), via `pg_hba` + firewall |
   | Code | `ansible/roles/postgresql/`, `ansible/playbooks/db.yaml` |
+  | `hvac` (Vault lib, controller) | venv: `python3 -m venv ~/.venvs/ansible && ~/.venvs/ansible/bin/pip install ansible hvac` — or user-scoped `pip install --user --break-system-packages hvac`. Not `apt install python3-hvac` (too old). |
+
+  > **SSH access model:** bastion = pure ProxyJump relay (no standing fleet keys);
+  > per-user accounts + keys distributed from Vault by `managed_vms.yaml` (accountability +
+  > central revocation). Future hardening: an SSH CA issuing short-lived per-user
+  > certificates (pairs with Vault's SSH secrets engine) to remove `authorized_keys` sprawl.
 
   ## 0. Prerequisites (operator laptop, one-time)
 
   | Requirement | How |
   |---|---|
   | Ansible collections | `cd ansible && ansible-galaxy collection install -r requirements.yml` |
-  | `hvac` (Vault lib, on the controller) | Prefer a venv: `python3 -m venv ~/.venvs/ansible && ~/.venvs/ansible/bin/pip install ansible hvac`. Quick alternative (user-scoped): `python3 -m
-  pip install --user --break-system-packages hvac`. **Don't** `apt install python3-hvac` — too old for `community.hashi_vault`. |
   | Vault CA cert | `~/.ansible/vault-ca.crt` ← copy from s2_mt `/etc/ssl/certs/vault-ca.crt` (public) |
   | Vault AppRole secret_id | `~/.ansible/vault-secret-id` (`chmod 600`) — see step 1B if missing |
   | Admin VPN | OpenVPN session up (`tun0`, `192.168.100.x`) |
@@ -122,7 +126,6 @@
   |---|---|
   | `curl …8200…` → `http=000` | S2-FW missing Admin-VPN→Vault rule (`192.168.100.0/24 → 192.168.20.1:8200`) |
   | `curl …8200…` → curl error 77 | `~/.ansible/vault-ca.crt` missing — copy from s2_mt |
-  | `No module named 'hvac'` | install hvac for the controller's Python (see prereqs) |
   | `sudo: a password is required` on localhost | vault pre-tasks need `become: false` (already set in `db.yaml`) |
   | `Vault is unavailable …` | `~/.ansible/vault-secret-id` missing — step 1B |
-  | `UNREACHABLE … administrator … publickey` | add `-e ansible_user=<you>`; authorize key (step 2) |
+  | `UNREACHABLE … publickey` | Your account/key isn't on the VM yet — add keys to Vault `infra/ssh/admins/<you>` and run `managed_vms.yaml` (don't hand-append). Pass `-e ansible_user=<you>`. |
