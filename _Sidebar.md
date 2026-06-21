@@ -38,7 +38,7 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 - [[Inter‐Site DNS Forwarding]]
 - [[Vault ‐ Implementation]]
 - [[Infrastructure Scalability Defense]]
-- [[Runbook — Site 1 App (s1‐app) — visitapp]]
+- [[Site 1 App (s1‐app) — visitapp]]
 
 ## Rebuild & Disaster Recovery
 - [[Rebuild-Runbook ‐ Full Infrastructure Reconstruction Guide]]
