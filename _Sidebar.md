@@ -38,6 +38,7 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 - [[Inter‐Site DNS Forwarding]]
 - [[Vault ‐ Implementation]]
 - [[Infrastructure Scalability Defense]]
+- [[Site 1 Database (s1‐db) — PostgreSQL]]
 - [[Site 1 App (s1‐app) — visitapp]]
 
 ## Rebuild & Disaster Recovery
