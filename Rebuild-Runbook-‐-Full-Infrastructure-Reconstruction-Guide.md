@@ -1,8 +1,10 @@
-**Scope:** Complete step-by-step reconstruction of both Proxmox sites (Site 1 on-prem, Site 2 cloud), covering Proxmox setup, network configuration, VM provisioning, firewall rules, VPN, bastion, IPAM, observability, and application deployment.
+**Scope:** Complete step-by-step reconstruction of both Proxmox sites (Site 1 on-prem, Site 2 cloud), covering Proxmox setup, network configuration, VM provisioning, firewall rules, VPN, **HashiCorp Vault**, bastion, IPAM, observability, and application deployment.
 
 **Audience:** Infrastructure team (PAR_14). Assumes physical/cloud host access and Proxmox ISOs available.
 
-**Estimated time:** 4–6 hours for a clean rebuild by an experienced operator.
+**Estimated time:**
+- **4–6 hours** for an experienced operator running a clean rebuild end-to-end with no surprises.
+- **6–10 hours** realistic, accounting for debugging (VPN handshake issues, DNS overrides, firewall rule ordering).
 
 ---
 
@@ -11,36 +13,40 @@
 The infrastructure must be built in this order. Each phase depends on the one before it.
 
 ```
-Phase 0: Prerequisites & Planning
+Phase 0:  Prerequisites & Planning
     │
-Phase 1: Proxmox Hosts (both sites)
+Phase 0.1: DR Decision Tree (skip phases you don't need)
     │
-Phase 2: Site 2 — Core (VPN hub, first)
+Phase 1:  Proxmox Hosts (both sites)
+    │
+Phase 2:  Site 2 — Core (VPN hub, first)
     ├── 2A: S2-FW (pfSense — WAN, VLANs, Admin VPN, S2S VPN server)
     ├── 2B: S2-JS (Bastion VM — networking only)
     └── 2C: S2-MT (Monitoring VM — networking only)
     │
-Phase 3: Site 1 — Core
+Phase 3:  Site 1 — Core
     ├── 3A: S1-FW (pfSense — VLANs, S2S VPN client)
     ├── 3B: S1-APP (App Server VM)
-    └── 3C: S1-DB (Database Server VM)
+    └── 3C: S1-DB (Database Server VM — MongoDB)
     │
-Phase 4: Inter-Site Connectivity
+Phase 4:  Inter-Site Connectivity
     ├── 4A: Site-to-site VPN tunnel verification
     ├── 4B: Inter-site routing
     └── 4C: Inter-site DNS forwarding
     │
-Phase 5: Firewall Hardening (both sites)
+Phase 5:  Firewall Hardening (both sites)
     │
-Phase 6: Bastion — SSH Hardening & Access
+Phase 6:  Vault Redeploy (single source of truth for secrets)
     │
-Phase 7: Observability — JUNKyard
+Phase 7:  Bastion — SSH Hardening & Access (Vault-driven)
     │
-Phase 8: IPAM — NetBox
+Phase 8:  Observability — JUNKyard
     │
-Phase 9: Application Deployment
+Phase 9:  IPAM — NetBox (secrets from Vault)
     │
-Phase 10: Full Validation
+Phase 10: Application Deployment
+    │
+Phase 11: Full Validation
 ```
 
 ---
@@ -51,10 +57,10 @@ Phase 10: Full Validation
 |---|---|---|---|---|---|
 | S1-FW | 1 | WAN / trunk | WAN: public IP, OPT1: `10.0.10.254`, OPT2: `10.0.20.254` | pfSense firewall + VPN client | — |
 | S1-APP | 1 | VLAN 10 (Servers) | `10.0.10.1` | Application server | `10.0.10.254` |
-| S1-DB | 1 | VLAN 20 (Database) | `10.0.20.1` | Database server (PostgreSQL) | `10.0.20.254` |
+| S1-DB | 1 | VLAN 20 (Database) | `10.0.20.1` | Database server (**MongoDB**) | `10.0.20.254` |
 | S2-FW | 2 | WAN / trunk | WAN: `5.196.45.7`, OPT1: `192.168.10.1`, OPT2: `192.168.20.254` | pfSense firewall + VPN hub | — |
 | S2-JS | 2 | VLAN 10 (DMZ) | `192.168.10.10` | Bastion / jump server | `192.168.10.1` |
-| S2-MT | 2 | VLAN 20 (Monitoring) | `192.168.20.1` | Monitoring (JUNKyard), IPAM (NetBox), IaC tools | `192.168.20.254` |
+| S2-MT | 2 | VLAN 20 (Monitoring) | `192.168.20.1` | Monitoring (JUNKyard), IPAM (NetBox), **Vault**, IaC tools | `192.168.20.254` |
 
 ---
 
@@ -65,7 +71,7 @@ Phase 10: Full Validation
 | Site 1 VLAN 10 | `10.0.10.0/24` | Application servers |
 | Site 1 VLAN 20 | `10.0.20.0/24` | Database servers |
 | Site 2 VLAN 10 | `192.168.10.0/24` | DMZ / Bastion |
-| Site 2 VLAN 20 | `192.168.20.0/24` | Monitoring / Ops |
+| Site 2 VLAN 20 | `192.168.20.0/24` | Monitoring / Ops / Vault |
 | VPN Tunnel | `172.16.0.0/30` | Site-to-site point-to-point |
 | Admin VPN | `192.168.100.0/24` | Remote admin clients |
 | Site 1 WAN | `5.196.50.51` (public) | S1-FW WAN |
@@ -84,8 +90,36 @@ Before beginning, confirm the following are available:
 - [ ] WAN gateway IPs known for both sites
 - [ ] SSH key pairs generated for all team members who need access
 - [ ] The `junkyard` source repository is available at https://github.com/mr-andrej/junkyard
+- [ ] **Vault recovery materials**:
+  - [ ] At least **3 of 5 Shamir unseal keys** physically available (held by 5 different team members)
+  - [ ] Vault root token (sealed envelope, offline)
+  - [ ] Latest Vault snapshot accessible (default location: `/home/administrator/junkyard/vault-snapshots/` on the lost S2-MT, or off-site copy)
+  - [ ] Vault CA cert (`vault-ca.crt`) reachable for distribution to operators
+- [ ] **Proxmox API tokens** for both sites (recreated in Phase 1.4 if lost)
 
 **Constraint:** Each site supports a maximum of **3 VMs**. Role assignment must be precise.
+
+---
+
+## Phase 0.1 — DR Decision Tree
+
+This runbook covers a **full rebuild from zero**. For partial failures, jump to the relevant phase.
+
+| Scenario | Action | Skip to |
+|---|---|---|
+| **Full datacenter loss** (both sites gone) | Follow this runbook end-to-end | Phase 1 |
+| **Site 2 lost** (cloud), Site 1 intact | Rebuild Site 2 only, restore Vault snapshot | Phase 1 (Site 2 only) → Phase 2 → Phase 4 → Phase 6 |
+| **Site 1 lost**, Site 2 intact | Rebuild Site 1, re-establish tunnel | Phase 1 (Site 1 only) → Phase 3 → Phase 4 |
+| **S2-MT VM lost** (Vault + NetBox + JUNKyard gone) | Reprovision VM, restore Vault snapshot, redeploy NetBox + JUNKyard | Phase 2C → Phase 6 → Phase 8 → Phase 9 |
+| **S2-JS bastion lost** | Reprovision, run `playbooks/bastion.yaml` (pulls users from Vault) | Phase 2B → Phase 7 |
+| **S1-APP lost** | Reprovision, redeploy app | Phase 3B → Phase 10 |
+| **S1-DB lost** | Reprovision, restore MongoDB backup | Phase 3C |
+| **pfSense VM lost** (config XML backup exists) | Reinstall pfSense, import config XML, skip manual UI steps | Phase 2A.1 / 3A.1 + config import |
+| **Vault sealed only** (Vault VM healthy) | Unseal procedure (3 Shamir keys) | See [docs/secret-management/disaster-recovery.md](../secret-management/disaster-recovery.md) scenario 1 |
+| **NetBox DB corrupted** | Restore Postgres dump, no rebuild needed | Restore from `/home/administrator/junkyard/netbox-snapshots/` |
+| **VPN tunnel down** (everything else fine) | Diagnostic, not rebuild | See [Troubleshooting](#troubleshooting-quick-reference) |
+
+> **Rule of thumb:** anything below Phase 6 (Vault) requires Vault to be running. If you are doing a partial recovery, ensure Vault is healthy before running any Ansible playbook.
 
 ---
 
@@ -143,6 +177,37 @@ Upload the pfSense ISO and Ubuntu 24.04 ISO to each Proxmox host:
 
 **Datacenter → Node → local → ISO Images → Upload**
 
+### 1.4 Create Proxmox API Tokens (One per Site)
+
+Ansible playbooks (`playbooks/proxmox_snapshot.yaml`, etc.) authenticate to Proxmox via API tokens, not passwords. Tokens must be created **per site** because they cannot be replicated across nodes.
+
+**Datacenter → Permissions → API Tokens → Add**
+
+| Field | Value |
+|---|---|
+| User | `<admin>@pve` (or a dedicated `ansible@pve`) |
+| Token ID | `ansible` |
+| Privilege Separation | ❌ disabled (token inherits user perms) |
+| Expire | (none) |
+
+Copy the generated secret immediately — it is shown **only once**.
+
+**Store the tokens in Vault** (after Phase 6, but record them now):
+
+```bash
+vault kv put secret/infra/proxmox/site1 \
+    api_user='<admin>@pve' \
+    api_token_id=ansible \
+    api_token_secret='<paste-secret>'
+
+vault kv put secret/infra/proxmox/site2 \
+    api_user='<admin>@pve' \
+    api_token_id=ansible \
+    api_token_secret='<paste-secret>'
+```
+
+> If you are doing a full rebuild and Vault is not yet up, write the tokens to a temporary encrypted file (e.g. `age`-encrypted) and import them in Phase 6.
+
 ---
 
 ## Phase 2 — Site 2 Core (Build First — VPN Hub)
@@ -197,6 +262,8 @@ Navigate to: **Interfaces → LAN**
 | IPv4 Address | `192.168.1.254/24` |
 | IPv4 Gateway | None |
 
+> **Note:** the LAN interface itself carries no production VM traffic — VMs live on the OPT1/OPT2 VLAN sub-interfaces below. The LAN IP exists only so pfSense can reach itself via the trunk parent. Anti-Lockout Rule will keep the WebUI reachable from this subnet during initial setup.
+
 #### 2A.5 Create VLANs
 
 Navigate to: **Interfaces → Assignments → VLANs**
@@ -241,6 +308,8 @@ Navigate to: **System → Cert. Manager → CAs → Add**
 | Common Name | `site2-vpn-ca` |
 
 Save.
+
+> **DR note:** if the CA already exists in Vault under `secret/vpn/site2-ca` (cert + key), import it instead via **Method → Import an existing Certificate Authority**. This preserves the existing trust chain so previously-issued certificates remain valid.
 
 #### 2A.8 Set Up the Admin VPN (Port 1194)
 
@@ -371,6 +440,12 @@ The Client Export Utility does not support Peer-to-Peer servers. Export manually
 2. **System → Cert. Manager → Certificates** → export `s2s-site1-client` certificate and private key → save as `s2s-site1-client.crt` and `s2s-site1-client.key`
 3. **VPN → OpenVPN → Servers → Edit** (port 1195) → copy the auto-generated TLS Key
 
+> **After Vault is up (Phase 6)**, store these materials in Vault:
+> - `secret/vpn/site2-ca` (fields: `cert`, `key`)
+> - `secret/vpn/s2s-site1-client` (fields: `cert`, `key`, `tls_auth`)
+>
+> Future DR rebuilds can then import directly from Vault instead of regenerating.
+
 Assemble the `.ovpn` file:
 
 ```
@@ -445,7 +520,8 @@ Navigate to: **Services → DNS Resolver → General Settings**
 | Host | Domain | IP | Description |
 |---|---|---|---|
 | `bastion` | `site2.internal` | `192.168.10.10` | Bastion VM |
-| `ops` | `site2.internal` | `192.168.20.1` | Monitoring / IPAM VM |
+| `ops` | `site2.internal` | `192.168.20.1` | Monitoring / IPAM / Vault VM |
+| `vault` | `site2.internal` | `192.168.20.1` | Vault API (same host as ops) |
 | `firewall` | `site2.internal` | `192.168.1.254` | pfSense S2-FW |
 
 #### 2A.12 DHCP Server Setup
@@ -563,7 +639,7 @@ ping -c 2 192.168.10.1     # pfSense OPT1 gateway
 ping -c 2 google.com        # Internet via pfSense
 ```
 
-> SSH hardening and access configuration happen in Phase 6, after the full network is up.
+> SSH hardening and access configuration happen in Phase 7 (after Vault is up), so user keys are pulled from Vault rather than being pasted manually.
 
 ---
 
@@ -776,7 +852,7 @@ Navigate to: **Services → DNS Resolver → General Settings**
 | Host | Domain | IP | Description |
 |---|---|---|---|
 | `app` | `site1.internal` | `10.0.10.1` | App Server |
-| `db` | `site1.internal` | `10.0.20.1` | Database Server |
+| `db` | `site1.internal` | `10.0.20.1` | Database Server (MongoDB) |
 | `firewall` | `site1.internal` | `10.0.10.254` | pfSense S1-FW |
 
 #### 3A.9 DHCP Server Setup
@@ -893,7 +969,7 @@ ping -c 2 google.com
 
 ---
 
-### 3C — S1-DB (Database Server)
+### 3C — S1-DB (Database Server — MongoDB)
 
 #### 3C.1 Create the VM in Proxmox
 
@@ -963,6 +1039,8 @@ ping -c 2 google.com
 ```
 
 > If any VM shows `NO-CARRIER` after config changes, a full VM reboot via the Proxmox UI resolves it.
+
+> MongoDB itself is installed via the `mongodb` Ansible role in Phase 10.
 
 ---
 
@@ -1092,10 +1170,11 @@ Replace the temporary "allow all" OpenVPN rules with least-privilege rules. All 
 |---|---|---|---|---|---|---|
 | 1 | Pass | TCP/UDP | `192.168.10.0/24` | any | 53 | DNS |
 | 2 | Pass | TCP | `192.168.10.0/24` | `192.168.20.0/24` | 22 | SSH bastion → Monitoring |
-| 3 | Pass | TCP | `192.168.10.0/24` | `10.0.0.0/8` | 22 | SSH bastion → Site 1 VMs via tunnel |
-| 4 | Pass | TCP | `192.168.10.0/24` | any | HTTPS_HTTP | System updates |
-| 5 | Pass | TCP | `192.168.10.0/24` | `192.168.20.1/32` | 5514 | Syslog to JUNKyard |
-| 6 | Block | any | * | * | * | Block all other DMZ |
+| 3 | Pass | TCP | `192.168.10.0/24` | `192.168.20.1/32` | 8200 | Vault API from bastion |
+| 4 | Pass | TCP | `192.168.10.0/24` | `10.0.0.0/8` | 22 | SSH bastion → Site 1 VMs via tunnel |
+| 5 | Pass | TCP | `192.168.10.0/24` | any | HTTPS_HTTP | System updates |
+| 6 | Pass | TCP | `192.168.10.0/24` | `192.168.20.1/32` | 5514 | Syslog to JUNKyard |
+| 7 | Block | any | * | * | * | Block all other DMZ |
 
 **OPT2 Rules (VLAN 20 — Monitoring):**
 
@@ -1103,7 +1182,7 @@ Replace the temporary "allow all" OpenVPN rules with least-privilege rules. All 
 |---|---|---|---|---|---|---|
 | 1 | Pass | TCP/UDP | `192.168.20.0/24` | any | 53 | DNS |
 | 2 | Pass | ICMP | `192.168.20.0/24` | This Firewall | * | Ping gateway |
-| 3 | Pass | TCP | `192.168.20.0/24` | `10.0.0.0/8` | 22 | SSH Ansible/Terraform → Site 1 |
+| 3 | Pass | TCP | `192.168.20.0/24` | `10.0.0.0/8` | 22 | SSH Ansible → Site 1 |
 | 4 | Pass | TCP | `192.168.20.0/24` | any | HTTPS_HTTP | System updates |
 | 5 | Block | any | * | * | * | Block all other Monitoring |
 
@@ -1115,11 +1194,12 @@ Replace the temporary "allow all" OpenVPN rules with least-privilege rules. All 
 | 2 | Pass | TCP | `172.16.0.0/30` | This Firewall | 443 | Tunnel → pfSense WebUI |
 | 3 | Block | TCP | `192.168.100.0/24` | `192.168.20.0/24` | 22 | Block direct SSH Admin → Monitoring |
 | 4 | Pass | TCP | `192.168.100.0/24` | `192.168.20.0/24` | 80 | HTTP — NetBox access from Admin VPN |
-| 5 | Pass | TCP | `192.168.100.0/24` | `192.168.10.0/24` | 22 | Admin VPN → bastion SSH |
-| 6 | Pass | TCP/UDP | `10.0.0.0/8` | `192.168.0.0/16` | * | Inter-site: S1 → S2 via tunnel |
-| 7 | Pass | TCP/UDP | `172.16.0.0/30` | `192.168.20.1/32` | 5514 | Syslog S1-FW → JUNKyard |
-| 8 | Pass | TCP | `192.168.100.0/24` | `10.0.0.0/8` | 443 | Admin VPN → S1 pfSense WebUI |
-| 9 | Block | any | * | * | * | Block all other tunnel traffic |
+| 5 | Pass | TCP | `192.168.100.0/24` | `192.168.20.1/32` | 8200 | Vault API from Admin VPN |
+| 6 | Pass | TCP | `192.168.100.0/24` | `192.168.10.0/24` | 22 | Admin VPN → bastion SSH |
+| 7 | Pass | TCP/UDP | `10.0.0.0/8` | `192.168.0.0/16` | * | Inter-site: S1 → S2 via tunnel |
+| 8 | Pass | TCP/UDP | `172.16.0.0/30` | `192.168.20.1/32` | 5514 | Syslog S1-FW → JUNKyard |
+| 9 | Pass | TCP | `192.168.100.0/24` | `10.0.0.0/8` | 443 | Admin VPN → S1 pfSense WebUI |
+| 10 | Block | any | * | * | * | Block all other tunnel traffic |
 
 ---
 
@@ -1141,11 +1221,12 @@ Replace the temporary "allow all" OpenVPN rules with least-privilege rules. All 
 
 **LAN Rules:**
 
+> The default pfSense LAN interface on Site 1 carries no production traffic — Site 1 VMs live on the OPT1/OPT2 VLAN sub-interfaces, not the parent LAN. Leave only the system Anti-Lockout Rule in place; remove the auto-created "Allow LAN to any" rule to enforce deny-by-default.
+
 | # | Action | Protocol | Source | Destination | Port | Description |
 |---|---|---|---|---|---|---|
-| 1 | Pass | TCP | `10.0.1.0/24` | This Firewall | 443 | WebUI from LAN |
-| 2 | Pass | TCP/UDP | `10.0.1.0/24` | This Firewall | 53 | DNS from LAN |
-| 3 | Block | any | * | * | * | Block all other LAN |
+| 1 | Pass | any | * | LAN address | 443, 80 | Anti-Lockout Rule (system) |
+| 2 | Block | any | * | * | * | Block all other LAN |
 
 **OPT1 Rules (VLAN 10 — Servers / S1-APP):**
 
@@ -1153,21 +1234,23 @@ Replace the temporary "allow all" OpenVPN rules with least-privilege rules. All 
 |---|---|---|---|---|---|---|
 | 1 | Pass | TCP/UDP | `10.0.10.0/24` | This Firewall | 53 | DNS |
 | 2 | Pass | ICMP | `10.0.10.0/24` | This Firewall | * | Ping gateway |
-| 3 | Pass | TCP | `10.0.10.0/24` | `10.0.20.0/24` | 5432 | App → Database (PostgreSQL) |
-| 4 | Pass | TCP | `10.0.10.0/24` | `192.168.20.0/24` | * | Syslog to S2-MT |
-| 5 | Pass | TCP | `10.0.10.0/24` | any | HTTPS_HTTP | System updates |
-| 6 | Block | any | * | * | * | Block all other OPT1 |
+| 3 | Pass | TCP | `10.0.10.0/24` | `10.0.20.0/24` | 27017 | App → Database (MongoDB) |
+| 4 | Pass | TCP | `10.0.10.0/24` | `192.168.20.1/32` | 5514 | Syslog to JUNKyard |
+| 5 | Pass | TCP | `10.0.10.0/24` | `192.168.20.1/32` | 8200 | Vault API |
+| 6 | Pass | TCP | `10.0.10.0/24` | any | HTTPS_HTTP | System updates |
+| 7 | Block | any | * | * | * | Block all other OPT1 |
 
 **OPT2 Rules (VLAN 20 — Database / S1-DB):**
 
 | # | Action | Protocol | Source | Destination | Port | Description |
 |---|---|---|---|---|---|---|
-| 1 | Pass | TCP | `10.0.10.0/24` | `10.0.20.0/24` | 5432 | App → Database (inbound) |
+| 1 | Pass | TCP | `10.0.10.0/24` | `10.0.20.0/24` | 27017 | App → Database (inbound, MongoDB) |
 | 2 | Pass | TCP/UDP | `10.0.20.0/24` | This Firewall | 53 | DNS |
 | 3 | Pass | ICMP | `10.0.20.0/24` | This Firewall | * | Ping gateway |
 | 4 | Pass | TCP | `10.0.20.0/24` | `192.168.20.1/32` | 5514 | Syslog to JUNKyard |
-| 5 | Pass | TCP | `10.0.20.0/24` | any | HTTPS_HTTP | System updates |
-| 6 | Block | any | * | * | * | Block all other OPT2 |
+| 5 | Pass | TCP | `10.0.20.0/24` | `192.168.20.1/32` | 8200 | Vault API |
+| 6 | Pass | TCP | `10.0.20.0/24` | any | HTTPS_HTTP | System updates |
+| 7 | Block | any | * | * | * | Block all other OPT2 |
 
 **OpenVPN Rules:**
 
@@ -1188,51 +1271,190 @@ Replace the temporary "allow all" OpenVPN rules with least-privilege rules. All 
 
 ---
 
-## Phase 6 — Bastion — SSH Hardening & Access
+## Phase 6 — Vault Redeploy (Single Source of Truth for Secrets)
 
-### 6.1 SSH Daemon Hardening
+HashiCorp Vault is the canonical secret store for the whole infrastructure (Proxmox API tokens, NetBox creds, admin SSH pubkeys, VPN certs). It runs on S2-MT alongside NetBox and JUNKyard.
 
-On S2-JS, edit `/etc/ssh/sshd_config` (or manage via Ansible):
+**No Ansible playbook beyond this point works without Vault being healthy** — bastion users, NetBox secrets, etc. all pull from it at runtime.
 
-**Authentication & Access Control:**
+### 6.1 Deployment Method
 
-```
-PermitRootLogin no
-PasswordAuthentication no
-PubkeyAuthentication yes
-AllowUsers <explicit list of usernames>
-MaxAuthTries 3
-LoginGraceTime 30
-PerSourceMaxStartups 1
-```
+Because the bastion is not yet hardened at this stage, **run the Vault playbook from the S2-MT console** (Proxmox VM console — bypasses the SSH/bastion chain entirely):
 
-**Encryption — only modern algorithms:**
+1. Open the S2-MT console via Proxmox UI.
+2. Clone the infrastructure repository:
+   ```bash
+   git clone https://github.com/mr-andrej/T-NSA-810-CIA.git
+   cd T-NSA-810-CIA/ansible
+   ansible-galaxy collection install -r requirements.yml
+   ```
+3. Run the Vault playbook **locally** (against `localhost`):
+   ```bash
+   ansible-playbook playbooks/vault.yaml -c local -i 'localhost,'
+   ```
 
-```
-KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512
-Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
-MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
-HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
-```
+The role installs Vault, generates the TLS material under `/etc/vault.d/tls/`, deploys the systemd unit (`MemoryMax=200M`, `disable_mlock=true`), and starts the service in a sealed state.
 
-**Session Management:**
+### 6.2 Initialise OR Restore
 
-```
-ClientAliveInterval 300
-ClientAliveCountMax 2
-X11Forwarding no
-AllowTcpForwarding yes
-LogLevel VERBOSE
-```
+**Two paths:**
 
-Remove the weak ECDSA host key:
+#### 6.2.a Fresh init (first ever deployment, no snapshot)
 
 ```bash
-sudo rm -f /etc/ssh/ssh_host_ecdsa_key /etc/ssh/ssh_host_ecdsa_key.pub
-sudo systemctl restart sshd
+export VAULT_ADDR=https://192.168.20.1:8200
+export VAULT_CACERT=/etc/vault.d/tls/ca.crt
+
+vault operator init -key-shares=5 -key-threshold=3
+# Outputs 5 Shamir keys + initial root token.
+# IMPORTANT: distribute the 5 keys to 5 different team members IMMEDIATELY.
+# Store the root token in a sealed envelope offline.
 ```
 
-Validate with ssh-audit:
+#### 6.2.b Restore from snapshot (DR scenario — preserves all existing secrets)
+
+```bash
+# Copy the snapshot from off-site backup (or junkyard if surviving)
+scp <backup-host>:vault-snapshot-YYYYMMDD.snap /tmp/
+
+vault operator raft snapshot restore -force /tmp/vault-snapshot-YYYYMMDD.snap
+# Note: existing Shamir keys remain valid after restore.
+```
+
+> The role's daily snapshot writes to `/home/administrator/junkyard/vault-snapshots/` with 14-day retention. Off-site copies must be configured separately (out of scope here).
+
+### 6.3 Unseal
+
+Three of the five Shamir-key holders must each run:
+
+```bash
+vault operator unseal <key>
+```
+
+After the 3rd key, `vault status` should show `Sealed: false`.
+
+### 6.4 Bootstrap Auth Methods and Policies (fresh init only)
+
+Skip this if you restored from a snapshot — auth methods, policies, and KV data come back with the restore.
+
+```bash
+vault login <initial-root-token>
+
+# Enable KV v2 at secret/
+vault secrets enable -version=2 -path=secret kv
+
+# Enable auth methods
+vault auth enable userpass
+vault auth enable approle
+
+# Load policies from the repo
+cd /root/T-NSA-810-CIA
+vault policy write admin-ops      policies/admin-ops.hcl
+vault policy write ansible-deploy policies/ansible-deploy.hcl
+vault policy write ansible-netbox policies/ansible-netbox.hcl
+vault policy write audit-read     policies/audit-read.hcl
+
+# Create the Ansible AppRole
+vault write auth/approle/role/ansible-deploy \
+    token_policies=ansible-deploy,ansible-netbox \
+    token_ttl=1h secret_id_ttl=720h
+
+# Get role_id and secret_id for distribution
+vault read auth/approle/role/ansible-deploy/role-id
+vault write -force -field=secret_id auth/approle/role/ansible-deploy/secret-id
+
+# Create one userpass account per human admin
+for admin in lucas paul andrej; do
+  vault write auth/userpass/users/$admin \
+      password=changeme-temporary policies=admin-ops
+done
+```
+
+### 6.5 Populate Required Secrets
+
+If you did a fresh init (not a restore), populate the secrets used by later phases:
+
+```bash
+# Bootstrap from a script if available
+sudo bash /root/T-NSA-810-CIA/scripts/vault-populate.sh
+
+# Otherwise, write each path manually. Minimum set required for subsequent phases:
+vault kv put secret/infra/proxmox/site1 api_user=... api_token_id=... api_token_secret=...
+vault kv put secret/infra/proxmox/site2 api_user=... api_token_id=... api_token_secret=...
+
+vault kv put secret/infra/ssh/admins/lucas   public_key="ssh-ed25519 AAAA..."
+vault kv put secret/infra/ssh/admins/paul    public_key="ssh-ed25519 AAAA..."
+vault kv put secret/infra/ssh/admins/andrej  public_key="ssh-ed25519 AAAA..."
+vault kv put secret/infra/ssh/bastion        public_key="ssh-ed25519 AAAA..." private_key=@bastion_key
+
+vault kv put secret/netbox/db        password='<strong-password>'
+vault kv put secret/netbox/django    secret_key='<50-char-random>'
+vault kv put secret/netbox/superuser password='<strong-password>'
+vault kv put secret/netbox/api       token='<generated-after-Phase-9>'
+
+vault kv put secret/vpn/site2-ca         cert=@site2-vpn-ca.crt key=@site2-vpn-ca.key
+vault kv put secret/vpn/s2s-site1-client cert=@s2s-site1-client.crt key=@s2s-site1-client.key tls_auth=@tls_auth.key
+```
+
+### 6.6 Distribute Credentials to Operators
+
+Each operator needs three things on their workstation:
+
+| File / value | How |
+|---|---|
+| `~/.ansible/vault-ca.crt` | Copy `/etc/vault.d/tls/ca.crt` from S2-MT |
+| `~/.ansible/vault-secret-id` | One per operator, from `vault write -force -field=secret_id auth/approle/role/ansible-deploy/secret-id` |
+| `VAULT_ADDR`, `VAULT_CACERT` env vars | Add to shell rc — see [docs/secret-management/wiki-page-Vault-Implementation.md](../secret-management/wiki-page-Vault-Implementation.md) §1–4 |
+
+### 6.7 Open the Firewall Port (if not done in Phase 5)
+
+Phase 5's OPT1 rule #3 and OpenVPN rule #5 must already allow `*.0.0/* → 192.168.20.1:8200`. Verify with:
+
+```bash
+# From bastion (after Phase 7) or laptop on Admin VPN
+vault status
+# Should return Sealed: false, Initialized: true
+```
+
+### 6.8 Verify
+
+```bash
+vault status            # Sealed: false, Initialized: true
+vault kv list secret/   # Lists all populated paths
+vault audit list        # Audit device enabled
+```
+
+---
+
+## Phase 7 — Bastion — SSH Hardening & Access
+
+> **All user accounts and SSH keys on the bastion (and all managed VMs) are driven from Vault.** No `useradd` is run manually anymore. Edit the `admin_users` list in `ansible/playbooks/bastion.yaml` and add each user's pubkey under `secret/infra/ssh/admins/<name>` in Vault.
+
+### 7.1 Run the Bastion Playbook
+
+From your workstation (Admin VPN connected, Vault `secret_id` in place):
+
+```bash
+cd ansible/
+ansible-playbook playbooks/bastion.yaml
+```
+
+The `bastion` role performs:
+
+1. Hardens `sshd_config`:
+   - `PermitRootLogin no`, `PasswordAuthentication no`, `PubkeyAuthentication yes`
+   - `AllowUsers` populated from `admin_users`
+   - `MaxAuthTries 3`, `LoginGraceTime 30`, `PerSourceMaxStartups 1`
+   - Modern crypto only: `curve25519-sha256`, `aes256-gcm@openssh.com`, `chacha20-poly1305@openssh.com`, `hmac-sha2-512-etm`, `ssh-ed25519`
+   - `ClientAliveInterval 300`, `ClientAliveCountMax 2`, `LogLevel VERBOSE`, `X11Forwarding no`
+2. Removes the weak ECDSA host key.
+3. Creates one local user per entry in `admin_users` (UID stable across reboots).
+4. Fetches each user's SSH public key from `secret/infra/ssh/admins/<name>` and writes `~/<user>/.ssh/authorized_keys`.
+5. Templates `~/<user>/.ssh/config` with jump targets (`s1-app`, `s1-db`, `s2-mt`).
+6. Installs the rsyslog forwarding config (handled in Phase 8).
+7. Installs the log-sync cron (`templates/sync-logs.sh.j2`) which rsyncs `/var/log/` to S2-MT every minute.
+
+### 7.2 Validate
 
 ```bash
 ssh-audit --skip-rate-test 192.168.10.10
@@ -1240,62 +1462,20 @@ ssh-audit --skip-rate-test 192.168.10.10
 
 Target: no `[fail]`, no `[warn]`.
 
-### 6.2 Create User Accounts on the Bastion
+### 7.3 Deploy User Keys to Managed VMs
 
-For each team member:
-
-```bash
-sudo useradd -m -s /bin/bash <username>
-sudo mkdir -p /home/<username>/.ssh
-sudo chmod 700 /home/<username>/.ssh
-echo "<user's public key>" | sudo tee /home/<username>/.ssh/authorized_keys
-sudo chmod 600 /home/<username>/.ssh/authorized_keys
-sudo chown -R <username>:<username> /home/<username>/.ssh
-```
-
-Add usernames to the `AllowUsers` directive in `sshd_config` and reload:
+Run the managed-VM playbook — same Vault-backed mechanism, applied to S1-APP, S1-DB, S2-MT:
 
 ```bash
-sudo systemctl reload sshd
+ansible-playbook playbooks/managed_vms.yaml
 ```
 
-### 6.3 Configure SSH Jump Targets on the Bastion
+This:
+- Creates the same set of users on each managed VM (UID-consistent).
+- Pulls each user's pubkey from Vault.
+- Configures `sshd_config` to only accept connections from the bastion's source IP (`192.168.10.10`) — enforced at the application level as well as the firewall.
 
-For each user, create `~/.ssh/config` on the bastion with their authorized targets:
-
-```
-Host s1-app
-    HostName 10.0.10.1
-    User <username>
-    IdentityFile ~/.ssh/id_ed25519
-    IdentitiesOnly yes
-
-Host s1-db
-    HostName 10.0.20.1
-    User <username>
-    IdentityFile ~/.ssh/id_ed25519
-    IdentitiesOnly yes
-
-Host s2-mt
-    HostName 192.168.20.1
-    User <username>
-    IdentityFile ~/.ssh/id_ed25519
-    IdentitiesOnly yes
-```
-
-Deploy the user's SSH public key to each target VM they are authorized to access:
-
-```bash
-# On each target VM (s1-app, s1-db, s2-mt):
-sudo useradd -m -s /bin/bash <username>
-sudo mkdir -p /home/<username>/.ssh
-echo "<user's public key>" | sudo tee /home/<username>/.ssh/authorized_keys
-sudo chmod 700 /home/<username>/.ssh
-sudo chmod 600 /home/<username>/.ssh/authorized_keys
-sudo chown -R <username>:<username> /home/<username>/.ssh
-```
-
-### 6.4 Admin Workstation SSH Config
+### 7.4 Admin Workstation SSH Config
 
 Each admin adds these entries to their **local** `~/.ssh/config`:
 
@@ -1334,13 +1514,27 @@ Host s2-mt
 2. `ssh bastion` — connects to the bastion
 3. `ssh s1-app` — connects to App Server via bastion (ProxyJump)
 
+### 7.5 Adding / Removing Operators (Day-2 Procedure)
+
+To add a new admin:
+
+1. `vault kv put secret/infra/ssh/admins/<new> public_key="<pubkey>"`
+2. Append `<new>` to `admin_users` in `playbooks/bastion.yaml`
+3. `vault write auth/userpass/users/<new> password=changeme policies=admin-ops`
+4. `ansible-playbook playbooks/bastion.yaml playbooks/managed_vms.yaml`
+
+To remove:
+
+1. Remove `<name>` from `admin_users`, delete the Vault path, delete the userpass account
+2. Re-run both playbooks (will remove the user, archive the home directory)
+
 ---
 
-## Phase 7 — Observability — JUNKyard
+## Phase 8 — Observability — JUNKyard
 
 JUNKyard is a Go-based log aggregation system deployed on S2-MT. It collects syslog from all VMs across both sites.
 
-### 7.1 Deploy JUNKyard on S2-MT
+### 8.1 Deploy JUNKyard on S2-MT
 
 SSH into S2-MT (via bastion):
 
@@ -1362,6 +1556,8 @@ cd junkyard
 go build -o bin/junkyard-server ./cmd/junkyard-server
 ```
 
+> **DR note:** building from source at recovery time creates a hard dependency on GitHub reachability. For a hardened DR posture, publish a prebuilt binary in the [releases](https://github.com/mr-andrej/junkyard/releases) of the repo and pin the version, or keep a copy in `services/junkyard/` of this repo.
+
 Deploy using the provided script:
 
 ```bash
@@ -1381,7 +1577,7 @@ JUNKyard listens on:
 - UDP port `5514` — for pfSense syslog
 - HTTP port `8080` — Web UI and REST API
 
-### 7.2 Configure Log Forwarding — Linux VMs
+### 8.2 Configure Log Forwarding — Linux VMs
 
 On **each Linux VM** (S1-APP, S1-DB, S2-JS):
 
@@ -1402,7 +1598,7 @@ sudo netstat -tn | grep 5514
 
 > The double `@@` means TCP. A single `@` would use UDP.
 
-### 7.3 Configure Log Forwarding — pfSense VMs
+### 8.3 Configure Log Forwarding — pfSense VMs
 
 On **each pfSense** (S1-FW, S2-FW):
 
@@ -1418,13 +1614,13 @@ Save.
 
 > pfSense always sends syslog over UDP regardless of port. JUNKyard's UDP listener handles this natively.
 
-### 7.4 Firewall Rules for Log Forwarding
+### 8.4 Firewall Rules for Log Forwarding
 
 These rules should already be in place from Phase 5. Verify:
 
 **On S1-FW:**
 
-- OPT1: `10.0.10.0/24 → 192.168.20.0/24` TCP (S1-APP syslog)
+- OPT1: `10.0.10.0/24 → 192.168.20.1/32` TCP 5514 (S1-APP syslog)
 - OPT2: `10.0.20.0/24 → 192.168.20.1/32` TCP 5514 (S1-DB syslog)
 - OpenVPN: `172.16.0.0/30 → 192.168.20.1/32` TCP/UDP 5514 (S1-FW syslog via tunnel)
 
@@ -1433,7 +1629,7 @@ These rules should already be in place from Phase 5. Verify:
 - OPT1: `192.168.10.0/24 → 192.168.20.1/32` TCP 5514 (S2-JS syslog)
 - OpenVPN: `172.16.0.0/30 → 192.168.20.1/32` TCP/UDP 5514 (S1-FW tunnel syslog)
 
-### 7.5 Verify Log Collection
+### 8.5 Verify Log Collection
 
 Access the Web UI at `http://192.168.20.1:8080` (VPN required).
 
@@ -1456,9 +1652,9 @@ junk logs --host s2-js --source sshd --limit 10
 
 ---
 
-## Phase 8 — IPAM — NetBox
+## Phase 9 — IPAM — NetBox
 
-NetBox is the authoritative source of truth for the network infrastructure. It runs on S2-MT alongside JUNKyard and tracks sites, VLANs, prefixes, IP addresses, and devices across both sites.
+NetBox is the authoritative source of truth for the network infrastructure. It runs on S2-MT alongside JUNKyard and Vault, and tracks sites, VLANs, prefixes, IP addresses, and devices across both sites.
 
 The setup uses a **hybrid model**: structural data (sites, VLANs, prefixes, pfSense IPs) is populated declaratively via Ansible, while the 4 managed Linux VMs have their real IPs auto-discovered and synced. NetBox then serves as a dynamic Ansible inventory, closing the loop.
 
@@ -1466,7 +1662,7 @@ The setup uses a **hybrid model**: structural data (sites, VLANs, prefixes, pfSe
 |---|---|
 | Host | S2-MT (`192.168.20.1`, VLAN 20) |
 | NetBox version | 4.2 |
-| Database | PostgreSQL (local) |
+| Database | PostgreSQL (local, for NetBox only — the project DB is MongoDB on S1-DB) |
 | Cache / queue | Redis (local) |
 | WSGI server | Gunicorn (`127.0.0.1:8001`) |
 | Reverse proxy | Nginx (port 80) |
@@ -1474,18 +1670,22 @@ The setup uses a **hybrid model**: structural data (sites, VLANs, prefixes, pfSe
 
 > Port 8080 is occupied by JUNKyard. NetBox is served on port 80 via Nginx.
 
-### 8.1 Prerequisites — Ansible Collections
+### 9.1 Prerequisites — Ansible Collections
 
 On the Ansible control node (S2-MT):
 
 ```bash
 ansible-galaxy collection install netbox.netbox ansible.utils
-pip3 install pynetbox netaddr --break-system-packages
+
+# Use a venv to avoid --break-system-packages
+python3 -m venv ~/.venvs/netbox
+~/.venvs/netbox/bin/pip install pynetbox netaddr
+# Then point ANSIBLE_PYTHON_INTERPRETER at it for the netbox playbooks
 ```
 
-### 8.2 Deploy NetBox
+### 9.2 Deploy NetBox
 
-NetBox is deployed via a custom Ansible role (`roles/netbox`).
+NetBox is deployed via a custom Ansible role (`roles/netbox`). **All credentials are pulled from Vault at runtime** — no defaults are hardcoded anymore.
 
 ```bash
 ansible-playbook playbooks/netbox.yaml --ask-become-pass
@@ -1493,15 +1693,16 @@ ansible-playbook playbooks/netbox.yaml --ask-become-pass
 
 The role performs the following in order:
 
-1. Installs dependencies (PostgreSQL, Redis, Python venv build deps, Nginx)
-2. Creates the PostgreSQL database and user
-3. Creates the `netbox` system user
-4. Clones the NetBox repository at the pinned version
-5. Deploys `configuration.py` (DB, Redis, secret key, allowed hosts)
-6. Runs the official `upgrade.sh` (venv + migrations + static files)
-7. Creates the superuser
-8. Deploys Gunicorn + two systemd services (`netbox`, `netbox-rq`)
-9. Deploys the Nginx reverse proxy config
+1. Logs into Vault using the AppRole stored at `~/.ansible/vault-secret-id`
+2. Installs dependencies (PostgreSQL, Redis, Python venv build deps, Nginx)
+3. Creates the PostgreSQL database and user, **password from `secret/netbox/db.password`**
+4. Creates the `netbox` system user
+5. Clones the NetBox repository at the pinned version
+6. Deploys `configuration.py` — **secret key from `secret/netbox/django.secret_key`**, DB creds from Vault, allowed hosts
+7. Runs the official `upgrade.sh` (venv + migrations + static files)
+8. Creates the superuser — **password from `secret/netbox/superuser.password`**
+9. Deploys Gunicorn + two systemd services (`netbox`, `netbox-rq`)
+10. Deploys the Nginx reverse proxy config
 
 Verify all three services are running:
 
@@ -1511,17 +1712,17 @@ sudo systemctl status netbox-rq    # background task worker
 sudo systemctl status nginx        # reverse proxy
 ```
 
-> **Default credentials warning:** Change the NetBox admin password (`admin123`) and DB password (`changeme-netbox-2026`) before any non-lab use. Migration to Ansible Vault is tracked in issue #62.
-
 > **Disk:** S2-MT has a small 7.6 GB root volume. Monitor usage with `df -h /`.
 
-If the superuser login fails after deploy (masked by `|| true` in the playbook), recreate manually:
+If the superuser login fails after deploy (masked by `|| true` in the playbook), recreate manually using the password from Vault:
 
 ```bash
+VAULT_PW=$(vault kv get -field=password secret/netbox/superuser)
 sudo -u netbox /opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py createsuperuser
+# Use the password above when prompted
 ```
 
-### 8.3 Firewall Rule for NetBox Access
+### 9.3 Firewall Rule for NetBox Access
 
 NetBox must not be reachable from the WAN. Add this rule on S2-FW if not already present:
 
@@ -1540,7 +1741,18 @@ curl -I http://192.168.20.1
 # From WAN — blocked (no rule, dropped by default deny)
 ```
 
-### 8.4 Populate Declarative Data
+### 9.4 Generate the NetBox API Token & Store in Vault
+
+After first login to the NetBox UI:
+
+1. Top-right user menu → **API Tokens → Add Token**
+2. Copy the token
+3. Store in Vault for the populate/sync playbooks:
+   ```bash
+   vault kv put secret/netbox/api token='<paste-token>'
+   ```
+
+### 9.5 Populate Declarative Data
 
 Structural data that Ansible cannot discover (pfSense firewalls, WAN IPs, tunnel endpoints) is populated declaratively:
 
@@ -1562,7 +1774,7 @@ This creates:
 
 This playbook is **idempotent** — safe to re-run. It deliberately does **not** create interfaces or IPs for the 4 managed Linux VMs; those are handled by the sync playbook below.
 
-### 8.5 Sync Real Infrastructure → NetBox
+### 9.6 Sync Real Infrastructure → NetBox
 
 The 4 managed Linux VMs (S1-APP, S1-DB, S2-JS, S2-MT) have their real IPs discovered and pushed to NetBox:
 
@@ -1592,7 +1804,7 @@ ansible-playbook playbooks/netbox_sync.yaml
 # 3. Check NetBox — the new IP should appear (proves real discovery)
 ```
 
-### 8.6 NetBox as Dynamic Ansible Inventory
+### 9.7 NetBox as Dynamic Ansible Inventory
 
 Once populated, NetBox feeds Ansible's inventory directly, so the IPAM becomes the operational source of truth.
 
@@ -1601,7 +1813,7 @@ Inventory file (`inventory/netbox_inventory.yaml`):
 ```yaml
 plugin: netbox.netbox.nb_inventory
 api_endpoint: http://192.168.20.1
-token: <NETBOX_TOKEN>
+token: !vault |    # fetched from secret/netbox/api at runtime
 validate_certs: false
 
 group_by:
@@ -1636,7 +1848,7 @@ Expected output groups devices by site and role:
 
 If a device is added in NetBox, it appears automatically in the Ansible inventory — no static `hosts.yaml` edit needed.
 
-### 8.7 NetBox Troubleshooting
+### 9.8 NetBox Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -1645,59 +1857,73 @@ If a device is added in NetBox, it appears automatically in the Ansible inventor
 | `ansible_host` is a dict, SSH fails | `primary_ip4` returns full object | Use `primary_ip4.address \| ansible.utils.ipaddr('address')` |
 | IP column empty in Devices table | Primary IP not set on device | Add the "set primary IP" task in sync playbook |
 | Prefix becomes `/32` | Netmask conversion error | Use `ansible_facts['default_ipv4']['prefix']` directly |
-| Superuser login fails after deploy | `createsuperuser` masked by `\|\| true` | Recreate manually (see 8.2) |
+| Superuser login fails after deploy | `createsuperuser` masked by `\|\| true` | Recreate manually with password from `secret/netbox/superuser` |
 
 ---
 
-## Phase 9 — Application Deployment
+## Phase 10 — Application Deployment
 
-> **Note:** Application and database deployment specifics are not covered in the current wiki documentation. This section provides the infrastructure-level prerequisites. Application deployment procedures should be documented separately.
+> The application stack (web service on S1-APP, MongoDB on S1-DB) is provisioned via Ansible roles. Application code itself is deployed via a separate runbook outside this document.
 
-### 9.1 S1-APP — Application Server Prerequisites
+### 10.1 S1-DB — MongoDB
 
-The application server is on VLAN 10 (`10.0.10.1`). The firewall allows:
+Run the database playbook:
 
-- Outbound TCP 5432 to `10.0.20.0/24` (PostgreSQL on S1-DB)
+```bash
+ansible-playbook playbooks/db.yaml
+```
+
+The `mongodb` role:
+
+1. Installs MongoDB from the official repository
+2. Configures `bindIp` to listen on `10.0.20.1`
+3. Enables authentication (initial root password from `secret/db/mongo.root_password` in Vault)
+4. Creates the application user and database
+5. Enables the `mongod` systemd service
+
+Verify:
+
+```bash
+ssh s1-db
+sudo systemctl status mongod
+mongosh --host 10.0.20.1 -u <app_user> -p
+```
+
+### 10.2 S1-APP — Application Server
+
+Firewall posture (already in place from Phase 5):
+
+- Outbound TCP **27017** to `10.0.20.0/24` (MongoDB on S1-DB)
 - Outbound HTTP/HTTPS for system updates
 - Outbound TCP 5514 to `192.168.20.1` (syslog to JUNKyard)
+- Outbound TCP 8200 to `192.168.20.1` (Vault API)
 - Inbound SSH from bastion (`192.168.10.10`) only
 
-Deploy the application stack according to your application-specific runbook. Ensure it connects to the database at `db.site1.internal` or `10.0.20.1` on port 5432.
-
-### 9.2 S1-DB — Database Server Prerequisites
-
-The database server is on VLAN 20 (`10.0.20.1`). The firewall allows:
-
-- Inbound TCP 5432 from `10.0.10.0/24` only (S1-APP)
-- Outbound HTTP/HTTPS for system updates
-- Outbound TCP 5514 to `192.168.20.1` (syslog to JUNKyard)
-- Inbound SSH from bastion (`192.168.10.10`) only
-
-Install PostgreSQL and configure it to listen on port 5432, accepting connections from the app server subnet.
+Deploy the application stack according to the application-specific runbook. The app should connect to the database at `db.site1.internal` or `10.0.20.1` on port `27017`, using the credentials stored in `secret/db/mongo.app_user`.
 
 ---
 
-## Phase 10 — Full Validation
+## Phase 11 — Full Validation
 
-Run through these checks to confirm the entire infrastructure is operational.
+Run through these checks to confirm the entire infrastructure is operational. For automated validation, see the **non-regression test playbook** referenced at the end of this document.
 
-### 10.1 VPN & Tunnel
+### 11.1 VPN & Tunnel
 
 - [ ] Admin VPN: connect with `.ovpn` file, receive IP in `192.168.100.0/24`
 - [ ] Site-to-site tunnel: **Status → OpenVPN** shows "Connected" on both S1-FW and S2-FW
 - [ ] Tunnel survives pfSense restart on both sides (auto-reconnect)
 - [ ] VPN encryption: AES-256-GCM / SHA256 confirmed in **Status → OpenVPN**
 
-### 10.2 Firewall & Segmentation
+### 11.2 Firewall & Segmentation
 
 - [ ] WAN: only UDP 1194 and 1195 accepted on S2-FW; only UDP 1195 accepted on S1-FW
 - [ ] Kill switch rules present on both WAN interfaces (disabled by default)
-- [ ] S1-APP can reach S1-DB on TCP 5432
+- [ ] S1-APP can reach S1-DB on TCP **27017**
 - [ ] S1-DB **cannot** initiate connections to S1-APP
 - [ ] S2-MT **cannot** reach S2-JS (inter-VLAN blocked)
 - [ ] No direct WAN access from any VM
 
-### 10.3 Bastion & Access Control
+### 11.3 Bastion & Access Control
 
 - [ ] Admin VPN → bastion SSH: works
 - [ ] Admin VPN → S1-APP direct SSH: **blocked**
@@ -1709,7 +1935,7 @@ Run through these checks to confirm the entire infrastructure is operational.
 - [ ] Idle sessions disconnect after 10 minutes
 - [ ] `ssh-audit` shows no `[fail]` or `[warn]`
 
-### 10.4 DNS
+### 11.4 DNS
 
 - [ ] From S1-APP: `nslookup app.site1.internal` → `10.0.10.1`
 - [ ] From S1-APP: `nslookup bastion.site2.internal` → `192.168.10.10` (cross-site)
@@ -1717,14 +1943,22 @@ Run through these checks to confirm the entire infrastructure is operational.
 - [ ] From S2-JS: `nslookup ops.site2.internal` → `192.168.20.1`
 - [ ] External DNS (e.g. `google.com`) resolves from all VMs
 
-### 10.5 Observability
+### 11.5 Vault
+
+- [ ] `vault status` → Sealed: false, Initialized: true
+- [ ] AppRole login succeeds: `vault write auth/approle/login role_id=... secret_id=...`
+- [ ] `vault kv list secret/` returns the expected paths (`infra/`, `netbox/`, `vpn/`, `firewall/`)
+- [ ] Daily snapshot present in `/home/administrator/junkyard/vault-snapshots/`
+- [ ] Vault unreachable from WAN (only from VLAN 10 bastion + Admin VPN)
+
+### 11.6 Observability
 
 - [ ] JUNKyard service running on S2-MT: `sudo systemctl status junkyard.service`
 - [ ] Web UI accessible at `http://192.168.20.1:8080` via VPN
 - [ ] Logs arriving from all 5 sources (s1-app, s1-db, s1-fw, s2-fw, s2-js)
 - [ ] CLI works: `junk logs --host s2-js --source sshd --limit 5`
 
-### 10.6 IPAM — NetBox
+### 11.7 IPAM — NetBox
 
 - [ ] NetBox services running: `systemctl status netbox netbox-rq nginx`
 - [ ] Web UI accessible at `http://192.168.20.1` via Admin VPN (HTTP 200)
@@ -1734,11 +1968,13 @@ Run through these checks to confirm the entire infrastructure is operational.
 - [ ] All 4 Linux VMs show correct primary IPs in NetBox Devices table
 - [ ] Dynamic inventory works: `ansible-inventory -i inventory/netbox_inventory.yaml --graph`
 
-### 10.7 Application Layer
+### 11.8 Application Layer
 
 - [ ] S1-APP application is running and healthy
-- [ ] S1-APP can connect to S1-DB PostgreSQL on port 5432
+- [ ] S1-APP can connect to S1-DB MongoDB on port **27017**
 - [ ] Application logs appear in JUNKyard
+
+> **Tip:** all of section 11 should also be executable end-to-end via `ansible-playbook playbooks/non_regression.yaml` once that playbook lands. See the project's non-regression test design doc.
 
 ---
 
@@ -1756,6 +1992,11 @@ Run through these checks to confirm the entire infrastructure is operational.
 | SSH to bastion times out | Not connected to Admin VPN, or firewall rule missing | Connect to VPN first; verify OPT1 rules on S2-FW |
 | Direct SSH to S1-APP works from Admin VPN | Block rules not ordered correctly | Move SSH block rules above the inter-site allow rule |
 | Can ping cross-site but SSH fails | OpenVPN firewall rules missing or too restrictive | Check OpenVPN interface rules for SSH from bastion source IP |
+| Any playbook fails with `x509: certificate signed by unknown authority` | Missing or wrong Vault CA cert | Refresh `~/.ansible/vault-ca.crt` from `/etc/vault.d/tls/ca.crt` on S2-MT |
+| Any playbook fails with `approle: failed to validate SecretID` | `secret_id` expired or revoked | Request a new one: `vault write -force -field=secret_id auth/approle/role/ansible-deploy/secret-id` |
+| Vault sealed after S2-MT reboot | Vault always restarts in a sealed state | Run unseal procedure (3 Shamir keys) — see Phase 6.3 |
+| Bastion user missing after `bastion.yaml` run | Pubkey not in Vault under `secret/infra/ssh/admins/<name>` | Add to Vault, re-run playbook |
+| MongoDB connection refused from S1-APP | `bindIp` still `127.0.0.1`, or firewall rule missing | Edit `/etc/mongod.conf` (`bindIp: 10.0.20.1`); verify OPT2 rule allows `10.0.10.0/24 → 10.0.20.0/24:27017` |
 
 ---
 
@@ -1764,13 +2005,13 @@ Run through these checks to confirm the entire infrastructure is operational.
 - **Max 3 VMs per site.** This is a hard constraint. Role assignment cannot be changed without re-architecture.
 - **Proxmox bridges are NOT VLAN-aware.** VLAN segmentation is enforced by pfSense. Guest VMs must create VLAN sub-interfaces in Netplan to send/receive tagged frames.
 - **Site 2 is the VPN hub.** It must be rebuilt first. Site 1 cannot function without the tunnel.
+- **Vault is the single source of truth for secrets.** No secret is committed to the repo; no playbook works without Vault healthy. Plan accordingly when sequencing DR steps.
 - **All SSH must pass through the bastion.** Direct SSH from Admin VPN to any VM (except the bastion itself) is blocked at the firewall.
 - **DNS Forwarding Mode must be disabled.** If enabled on either pfSense, Domain Overrides stop working and inter-site DNS fails.
 - **pfSense sends syslog via UDP** even when a custom port is specified. JUNKyard handles this with a custom UDP listener.
-- The architecture supports horizontal scaling: new sites reuse `/24` per VLAN, `/30` per tunnel, same hub-and-spoke VPN model.
+- **Project database is MongoDB** (on S1-DB, port 27017). NetBox uses its own local PostgreSQL — do not confuse the two.
+- The architecture supports horizontal scaling: new sites reuse `/24` per VLAN, `/30` per tunnel, same hub-and-spoke VPN model. See [`docs/architecture/scalability.md`](scalability.md).
 
 ---
-
-**Team PAR_14** | Last updated: June 2026
 
 *T-NSA-810: Deployment and Securing of a Hybrid Infrastructure with Proxmox*
