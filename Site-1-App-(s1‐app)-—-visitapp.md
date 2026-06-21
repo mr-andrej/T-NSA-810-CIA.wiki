@@ -23,10 +23,12 @@
   | Requirement | How |
   |---|---|
   | Ansible collections | `cd ansible && ansible-galaxy collection install -r requirements.yml` |
+  | `hvac` (Vault lib, controller) | venv: `python3 -m venv ~/.venvs/ansible && ~/.venvs/ansible/bin/pip install ansible hvac` — or user-scoped `pip install --user --break-system-packages hvac`. Not `apt install python3-hvac` (too old). |
   | Vault CA cert | `~/.ansible/vault-ca.crt` ← s2_mt `/etc/ssl/certs/vault-ca.crt` |
   | Vault AppRole secret_id | `~/.ansible/vault-secret-id` (`chmod 600`) — mint per the DB runbook step 1B |
   | Admin VPN | OpenVPN session up (`tun0`) |
   | SSH access to the VMs | Provisioned centrally by `managed_vms.yaml` — **not** by hand. See "SSH access" below. |
+
 
   Check Vault: `curl --cacert ~/.ansible/vault-ca.crt https://192.168.20.1:8200/v1/sys/health` → `sealed:false`.
 
