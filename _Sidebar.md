@@ -37,6 +37,7 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 - [[Inter‐Site Routing via OpenVPN (Site 1 ↔ Site 2)]]
 - [[Inter‐Site DNS Forwarding]]
 - [[Vault ‐ Implementation]]
+- [[Infrastructure Scalability Defense]]
 
 ## Rebuild & Disaster Recovery
 - [[Rebuild-Runbook ‐ Full Infrastructure Reconstruction Guide]]
