@@ -22,6 +22,7 @@
   | Vault CA cert | `~/.ansible/vault-ca.crt` ← copy from s2_mt `/etc/ssl/certs/vault-ca.crt` (public) |
   | Vault AppRole secret_id | `~/.ansible/vault-secret-id` (`chmod 600`) — see step 1B if missing |
   | Admin VPN | OpenVPN session up (`tun0`, `192.168.100.x`) |
+  | SSH access to the VMs | Provisioned centrally by `managed_vms.yaml`. See "SSH access" below. |
 
   Check Vault before deploying:
 
@@ -62,11 +63,33 @@
   umask 077; printf '%s' '<secret_id>' > ~/.ansible/vault-secret-id; chmod 600 ~/.ansible/vault-secret-id
   ```
 
-  ## 2. Authorize your laptop key on the DB VM (one-time)
+  ## 2. SSH access (provisioned via Ansible — do not hand-edit `authorized_keys`)
 
-  ```bash
-  cat ~/.ssh/id_ed25519_NSA.pub | ssh bastion 'ssh <you>@10.0.20.1 "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"'
-  ```
+  VM access is managed centrally: `managed_vms.yaml` creates your personal account on
+  each managed VM (`site1_app`, `site1_db`, `site2_mt`) and installs your authorized key
+  from Vault `secret/infra/ssh/admins/<you>` (with sudo). Ansible then reaches the VM
+  **through the bastion via ProxyJump** (set in the inventory) — the bastion is a pure
+  TCP relay and holds no fleet credentials.
+
+  **If you're a new operator (one-time):**
+
+  1. Store your public keys in Vault (on s2_mt, or via `scripts/vault-populate.sh`):
+     ```bash
+     vault kv put secret/infra/ssh/admins/<you> \
+         pc_public_key='ssh-ed25519 AAAA... you@laptop' \
+         bastion_public_key='ssh-ed25519 AAAA... you@bastion'
+     ```
+     - `pc_public_key` → authorized on the **bastion** (first hop, from your laptop)
+     - `bastion_public_key` → deployed to the **VMs** by `managed_vms.yaml` (final hop)
+  2. Deploy it to the VMs:
+     ```bash
+     cd ansible
+     ansible-playbook playbooks/managed_vms.yaml -e ansible_user=<you>
+     ```
+
+  > *Do not* `cat key >> ~/.ssh/authorized_keys` on a VM by hand — it creates untracked
+  > drift outside Vault/Ansible and isn't centrally revocable. If you bootstrapped a host
+  > that way, fold the key into Vault and re-run `managed_vms.yaml`, then remove the manual entry.
 
   ## 3. Deploy
 
