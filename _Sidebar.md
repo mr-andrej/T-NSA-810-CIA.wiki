@@ -15,6 +15,7 @@ This Wiki provides detailed documentation for the key components of our hybrid i
 - [[Vault ‐ Secrets Management]]
 - [[Virtual Private Network (VPN)]]
 - [[Emergency VPN Cut‐Off & Recovery Procedure]]
+- [[Non-Regression Tests]]
 
 ## Infrastructure Management
 - [[Infrastructure as code tools]]
