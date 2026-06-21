@@ -41,6 +41,123 @@ is committed to the repo anymore, neither in clear text nor through
                                 └──────────────────────────┘
 ```
 
+## Getting started — onboarding a new developer
+
+This section walks a new developer from "I just received my credentials"
+to "I ran my first playbook". Estimated time: ~15 min.
+
+### 0. What you receive out of band
+
+An existing admin sends you (over Signal / 1Password, **never** the repo):
+
+| Item | Used for |
+| --- | --- |
+| `vault-ca.crt` | Trusting Vault's self-signed TLS cert |
+| Your `userpass` username + initial password | Human CLI login (debugging, `vault kv get`) |
+| AppRole `role_id` + `secret_id` | Authenticating Ansible playbooks |
+| Bastion SSH access | Your SSH public key was already added to Vault by the admin |
+
+You must also be connected to the **Admin VPN** (`192.168.100.0/24`) —
+without it, nothing routes to Vault.
+
+### 1. Install prerequisites
+
+```bash
+# macOS
+brew tap hashicorp/tap && brew install hashicorp/tap/vault ansible
+
+# Debian / Ubuntu
+sudo apt install ansible
+# Vault CLI: https://developer.hashicorp.com/vault/install
+
+# Ansible collections used by the playbooks
+ansible-galaxy collection install -r ansible/requirements.yml
+```
+
+### 2. Place the files locally
+
+```bash
+mkdir -p ~/.ansible
+mv ~/Downloads/vault-ca.crt ~/.ansible/vault-ca.crt
+chmod 600 ~/.ansible/vault-ca.crt
+
+printf '%s' '<secret_id you received>' > ~/.ansible/vault-secret-id
+chmod 600 ~/.ansible/vault-secret-id
+```
+
+Both paths are **gitignored** — never commit them.
+
+### 3. Export environment variables
+
+Add to your `~/.zshrc` / `~/.bashrc`:
+
+```bash
+export VAULT_ADDR=https://192.168.20.1:8200
+export VAULT_CACERT=$HOME/.ansible/vault-ca.crt
+```
+
+Then `source ~/.zshrc`.
+
+### 4. Smoke test — can you reach Vault?
+
+```bash
+vault status
+```
+
+Expected: `Initialized: true`, `Sealed: false`. If you get a TLS error or
+a timeout, jump to [Troubleshooting](#troubleshooting).
+
+### 5. Log in as a human (userpass)
+
+```bash
+vault login -method=userpass username=<your-username>
+# enter the initial password
+```
+
+**Change the initial password immediately**:
+
+```bash
+vault write auth/userpass/users/<your-username>/password password=<new-password>
+```
+
+You can now browse secrets per the `admin-ops` policy:
+
+```bash
+vault kv list secret/
+vault kv get secret/netbox/db
+```
+
+### 6. Test the AppRole login (what Ansible does under the hood)
+
+```bash
+ROLE_ID='<role_id given to you>'
+SECRET_ID=$(cat ~/.ansible/vault-secret-id)
+
+vault write auth/approle/login role_id="$ROLE_ID" secret_id="$SECRET_ID"
+```
+
+You should see a `token` field. The playbooks do exactly this through
+[`ansible/tasks/vault_login.yml`](../../ansible/tasks/vault_login.yml) —
+if this works, your playbooks will work.
+
+### 7. Run your first playbook
+
+```bash
+cd ansible/
+ansible-playbook playbooks/bastion.yaml --check    # dry-run first
+ansible-playbook playbooks/bastion.yaml            # for real
+```
+
+No `--ask-vault-pass` anymore — every secret is pulled from Vault at
+runtime.
+
+### 8. You're set
+
+When in doubt, `vault kv list secret/` is the fastest way to discover
+what is available. See the [secret inventory](#secret-inventory-kv-v2-paths)
+above for the map and the [command cheat-sheet](#command-cheat-sheet) below
+for day-to-day commands.
+
 ## Architectural choices (and why)
 
 | Decision | Reason |
@@ -183,6 +300,31 @@ all keys (see [`disaster-recovery.md`](disaster-recovery.md) scenario 2).
 ### Secret rotation
 
 See [`rotation.md`](rotation.md) — schedule and procedures per type.
+
+### Command cheat-sheet
+
+Quick reference for the day-to-day commands. "Where" tells you on which
+host to run it; "Policy" is the Vault policy required.
+
+| Command | Where | Policy | Purpose |
+| --- | --- | --- | --- |
+| `vault status` | laptop or s2_mt | none | Health + seal status |
+| `vault login -method=userpass username=<you>` | laptop | none | Human login |
+| `vault token lookup` | laptop | none | Inspect current token (TTL, policies) |
+| `vault token renew` | laptop | none | Extend token lifetime |
+| `vault kv list secret/` | laptop | `admin-ops` or read | Browse paths |
+| `vault kv get secret/<path>` | laptop | read on path | Read a secret |
+| `vault kv put secret/<path> k=v` | laptop | `admin-ops` | Write / update a secret |
+| `vault kv delete secret/<path>` | laptop | `admin-ops` | Soft-delete latest version |
+| `vault policy list` / `vault policy read <name>` | laptop | `admin-ops` | Inspect policies |
+| `vault policy write <name> policies/<name>.hcl` | laptop | `admin-ops` | Push a policy from the repo |
+| `vault read sys/health` | laptop | none | Detailed health JSON |
+| `vault audit list` | laptop | `admin-ops` | List active audit devices |
+| `vault write auth/approle/login role_id=… secret_id=…` | laptop / CI | none | What Ansible does to log in |
+| `vault operator unseal <key>` | `ssh s2-mt` | none | Unseal after reboot (×3) |
+| `vault operator rekey` | `ssh s2-mt` | root | Regenerate Shamir keys |
+| `sudo journalctl -u vault -f` | `ssh s2-mt` | sudo | Follow Vault logs |
+| `sudo systemctl restart vault` | `ssh s2-mt` | sudo | Restart (triggers re-seal) |
 
 ## Disaster Recovery
 
