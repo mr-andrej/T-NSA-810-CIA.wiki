@@ -1,5 +1,3 @@
-# Non-Regression Tests
-
 > **Wiki page — operator-facing.** End-to-end functional + security validation
 > of the infrastructure. Run it on demand before/after any infra change.
 
