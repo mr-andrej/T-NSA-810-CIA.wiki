@@ -11,7 +11,6 @@
   | Secret | Vault `secret/infra/postgresql/app` (`username`, `password`) |
   | Allowed clients | `10.0.10.0/24` (app) + `192.168.10.0/24` (bastion), via `pg_hba` + firewall |
   | Code | `ansible/roles/postgresql/`, `ansible/playbooks/db.yaml` |
-  | `hvac` (Vault lib, controller) | venv: `python3 -m venv ~/.venvs/ansible && ~/.venvs/ansible/bin/pip install ansible hvac` — or user-scoped `pip install --user --break-system-packages hvac`. Not `apt install python3-hvac` (too old). |
 
   > **SSH access model:** bastion = pure ProxyJump relay (no standing fleet keys);
   > per-user accounts + keys distributed from Vault by `managed_vms.yaml` (accountability +
@@ -23,6 +22,7 @@
   | Requirement | How |
   |---|---|
   | Ansible collections | `cd ansible && ansible-galaxy collection install -r requirements.yml` |
+  | `hvac` (Vault lib, controller) | venv: `python3 -m venv ~/.venvs/ansible && ~/.venvs/ansible/bin/pip install ansible hvac` — or user-scoped `pip install --user --break-system-packages hvac`. Not `apt install python3-hvac` (too old). |
   | Vault CA cert | `~/.ansible/vault-ca.crt` ← copy from s2_mt `/etc/ssl/certs/vault-ca.crt` (public) |
   | Vault AppRole secret_id | `~/.ansible/vault-secret-id` (`chmod 600`) — see step 1B if missing |
   | Admin VPN | OpenVPN session up (`tun0`, `192.168.100.x`) |
