@@ -5,7 +5,7 @@
 The infrastructure is segmented using VLANs on both sites.
 Each VLAN has its own gateway interface on pfSense.
 
-<img width="1036" height="728" alt="image" src="https://github.com/user-attachments/assets/ee1fbae4-f8ac-4d79-82b2-9f5aa244ab8d" />
+<img width="1480" height="1080" alt="Network Architecture" src="https://github.com/user-attachments/assets/fda32cb9-c643-475d-956f-b81ce8db88fd" />
 
 ---
 
