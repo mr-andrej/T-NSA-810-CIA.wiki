@@ -97,6 +97,33 @@ The bastion `sync-logs.sh.j2` rsync pattern works for any host that can
 reach `s2_mt:/home/administrator/junkyard/`. Adding a new site = adding
 a cron + SSH path; no log-pipeline redesign.
 
+Additionally, the following steps must be taken on each VM of the new site
+
+```bash
+sudo tee /etc/rsyslog.d/99-junkyard.conf > /dev/null <<'EOF'
+*.* @@192.168.20.1:5514
+EOF
+
+sudo systemctl restart rsyslog
+sudo netstat -tn | grep 5514
+# Should show ESTABLISHED
+```
+
+> The double `@@` means TCP. A single `@` would use UDP.
+
+> If `netstat` is not found: `sudo apt-get install net-tools`
+
+#### pfSense VMs (S1-FW, S2-FW, ... SX-FW)
+
+**Status → System Logs → Settings → Remote Logging**
+
+- **Enable Remote Logging**: checked
+- **Remote log servers**: `192.168.20.1:5514`
+- **Remote Syslog Contents**: `Everything`
+- Click **Save**
+
+> pfSense sends syslog over UDP even when a custom port is specified. JUNKyard handles this natively.
+
 ## How to integrate a new site (concrete procedure)
 
 This is the procedure a jury can ask you to walk through. Each step is
