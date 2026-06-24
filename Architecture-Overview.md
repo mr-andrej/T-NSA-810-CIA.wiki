@@ -111,13 +111,13 @@ Admin (VPN 192.168.100.X)
     ↓
 pfSense Site 2
     ↓
-Bastion (192.168.10.50)
+Bastion (192.168.10.10)
     ↓
 VPN Tunnel (172.16.0.1 → 172.16.0.2)
     ↓
-Application (10.0.10.10)
+Application (10.0.10.1)
 or
-Database (10.0.20.10)
+Database (10.0.20.1)
 ```
 
 ### Security Properties
@@ -132,9 +132,9 @@ Database (10.0.20.10)
 ## Application → Database Flow (Internal Only)
 
 ```
-App Server (10.0.10.10)
+App Server (10.0.10.1)
     ↓
-Database Server (10.0.20.10)
+Database Server (10.0.20.1)
 ```
 
 Allowed:
@@ -180,7 +180,7 @@ S2-JS  (192.168.10.10)  ──TCP 5514──┘
 * **Least privilege routing**
 * **Controlled administrative access**
 * **Emergency kill-switch capability**
-* **Centralized logging and observability** via [JUNKyard](https://github.com/mr-andrej/junkyard) (lightweight Go-based log aggregation, replaces Elasticsearch/Grafana/Kibana)
+* **Centralized logging and observability** via [JUNKyard](https://github.com/mr-andrej/junkyard) (lightweight Go-based log aggregation, replaces the ELK stack — Elasticsearch + Kibana + Filebeat)
 
 ---
 

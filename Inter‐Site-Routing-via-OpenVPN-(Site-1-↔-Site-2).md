@@ -144,14 +144,14 @@ Verify that authorized inter-site traffic flows correctly through the OpenVPN tu
 |--------|-------------|----------|-----------------|
 | S1-DB (`10.0.20.1`) | S2-MT (`192.168.20.1`) | ICMP | ✅ Pass via VPN |
 | S2-JS (`192.168.10.10`) | S2-MT (`192.168.20.1`) | TCP 22 | ✅ Pass (SSH allowed) |
-| S1-APP (`10.0.10.10`) | S1-DB (`10.0.20.1`) | TCP 5432 | ✅ Pass (SQL allowed) |
+| S1-APP (`10.0.10.1`) | S1-DB (`10.0.20.1`) | TCP 5432 | ✅ Pass (SQL allowed) |
 
 ### Blocked Flows
 
 | Source | Destination | Protocol | Expected Result |
 |--------|-------------|----------|-----------------|
 | S2-MT (`192.168.20.1`) | S2-JS (`192.168.10.10`) | ICMP | ❌ Blocked (inter-VLAN) |
-| S1-DB (`10.0.20.1`) | S1-APP (`10.0.10.10`) | ICMP | ❌ Blocked (inter-VLAN) |
+| S1-DB (`10.0.20.1`) | S1-APP (`10.0.10.1`) | ICMP | ❌ Blocked (inter-VLAN) |
 | Any | WAN direct | Any | ❌ Blocked (no WAN exposure) |
 
 ---
@@ -195,7 +195,7 @@ administrator@s2-mt:~$ ping 192.168.10.10
 ### ❌ S1-DB → S1-APP (inter-VLAN blocked)
 
 ```bash
-administrator@s1-db:~$ ping 10.0.10.10
+administrator@s1-db:~$ ping 10.0.10.1
 ```
 
 *Screenshot — ping S1-APP from S1-DB showing blocked/unreachable*
