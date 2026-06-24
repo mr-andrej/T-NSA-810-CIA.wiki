@@ -242,11 +242,11 @@ Navigate to: `Firewall > Rules > OPT1`
 | 1 | Pass   | TCP/UDP  | 10.0.10.0/24    | This Firewall     | 53          | DNS — Résolution DNS App Server via pfSense          |
 | 2 | Pass   | ICMP     | 10.0.10.0/24    | This Firewall     | *           | ICMP — Ping gateway pour diagnostic                  |
 | 3 | Pass   | TCP      | 10.0.10.0/24    | 10.0.20.0/24      | 5432        | DB — App Server vers Database PostgreSQL             |
-| 4 | Pass   | TCP      | 10.0.10.0/24    | 192.168.20.0/24   | *           | Monitoring — Envoi logs App Server vers Elasticsearch S2 |
+| 4 | Pass   | TCP      | 10.0.10.0/24    | 192.168.20.1/32   | 5514        | Monitoring — Envoi logs App Server vers JUNKyard sur S2-MT |
 | 5 | Pass   | TCP      | 10.0.10.0/24    | any               | HTTPS_HTTP  | HTTP/HTTPS — Mises à jour système App Server         |
 | 6 | Block  | any      | *               | *                 | *           | Block — Refus de tout trafic OPT1 non autorisé       |
 
-> **Note:** Rule #4 destination port will be refined once the Elasticsearch/Logstash listening port is confirmed on S2-MT (likely `5044` for Beats or `9200` for the API).
+> **Note:** Rule #4 forwards rsyslog (TCP 5514) to JUNKyard on `192.168.20.1`. JUNKyard also listens on UDP 5514 for pfSense-originated syslog traffic.
 
 ---
 

@@ -111,7 +111,7 @@ This allows services to be re-spun without data loss or complex recovery steps.
 
 ### Observability Role
 
-ElasticSearch is used as a **central observability component**.
+JUNKyard (a lightweight, Go-based log aggregator hosted on `s2_mt`) is used as the **central observability component**.
 
 It provides:
 - Centralized log collection
